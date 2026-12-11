@@ -121,6 +121,12 @@
 #define STEPPER_DIR_PIN          C16
 #define STEPPER_HOME_SWITCH_PIN  D4
 
+/* 八路巡线模块（模式 10）：LPI2C1，接主板 P7（SPI 无线口）的 RST/INT 针。
+ *   模块 5V → P7 5V，GND → P7 GND，SCL → B16（RST 针），SDA → B17（INT 针）。
+ * 与模式 9 的 D12（P7 SCK）同一插座但不同针，可分线共用；P7 不能再插 SPI 无线模块。 */
+#define LINE_IR_IIC_SCL_PIN      IIC1_SCL_B16
+#define LINE_IR_IIC_SDA_PIN      IIC1_SDA_B17
+
 /* BEEP 引脚 — 待补充 (如使用) */
 /* #define BEEP_PIN               XX */
 

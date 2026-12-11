@@ -1183,6 +1183,39 @@
             <name>$PROJ_DIR$\..\..\code\app_stepper_test.h</name>
         </file>
         <file>
+            <name>$PROJ_DIR$\..\..\code\drv_line_ir8.c</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\code\drv_line_ir8.h</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\code\line_follow.c</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\code\line_follow.h</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\code\app_line_follow.c</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\code\app_line_follow.h</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\code\line_track.c</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\code\line_track.h</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\code\app_line_track.c</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\code\app_line_track.h</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\code\config\configLine.h</name>
+        </file>
+        <file>
             <name>$PROJ_DIR$\..\..\code\config\configStepper.h</name>
         </file>
         <file>

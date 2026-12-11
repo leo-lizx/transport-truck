@@ -590,6 +590,61 @@
               <FilePath>..\code\app_stepper_test.h</FilePath>
             </File>
             <File>
+              <FileName>drv_line_ir8.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\code\drv_line_ir8.c</FilePath>
+            </File>
+            <File>
+              <FileName>drv_line_ir8.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\code\drv_line_ir8.h</FilePath>
+            </File>
+            <File>
+              <FileName>line_follow.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\code\line_follow.c</FilePath>
+            </File>
+            <File>
+              <FileName>line_follow.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\code\line_follow.h</FilePath>
+            </File>
+            <File>
+              <FileName>app_line_follow.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\code\app_line_follow.c</FilePath>
+            </File>
+            <File>
+              <FileName>app_line_follow.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\code\app_line_follow.h</FilePath>
+            </File>
+            <File>
+              <FileName>line_track.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\code\line_track.c</FilePath>
+            </File>
+            <File>
+              <FileName>line_track.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\code\line_track.h</FilePath>
+            </File>
+            <File>
+              <FileName>app_line_track.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\code\app_line_track.c</FilePath>
+            </File>
+            <File>
+              <FileName>app_line_track.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\code\app_line_track.h</FilePath>
+            </File>
+            <File>
+              <FileName>configLine.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\code\config\configLine.h</FilePath>
+            </File>
+            <File>
               <FileName>configStepper.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\code\config\configStepper.h</FilePath>

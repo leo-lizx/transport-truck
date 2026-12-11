@@ -41,6 +41,8 @@
 #include "app_servo_test.h"
 #include "app_servo_sequence.h"
 #include "app_stepper_test.h"
+#include "app_line_follow.h"
+#include "app_line_track.h"
 #include <stdio.h>
 #include "fsl_rtwdog.h"  /* 2s 硬件看门狗 */
 
@@ -59,10 +61,13 @@
 #define MAIN_RUN_MODE_STORAGE_NAV     (7)   /* 右下角存放区航点导航，停顿 1s */
 #define MAIN_RUN_MODE_STORAGE_NAV_FAST (8)  /* 同模式 7，停顿 0.3s */
 #define MAIN_RUN_MODE_STEPPER_TEST    (9)   /* 升降步进：回原点 + K1/K2 点动 */
+#define MAIN_RUN_MODE_LINE_FOLLOW     (10)  /* 场地模型前馈 + 红外纠偏：车头锁 0° 走斜线，5 个横线停顿点 */
+#define MAIN_RUN_MODE_LINE_TRACK      (11)  /* 纯红外循迹：等 2s 出发，5 个横线各停 2s */
 
 /* 修改此行切换模式：YAW_HOLD / SINGLE_WHEEL / POINT_NAV / SUCTION_TEST /
- * SERVO_TEST / SERVO_SEQUENCE / STORAGE_NAV / STORAGE_NAV_FAST / STEPPER_TEST。 */
-#define MAIN_RUN_MODE                 (MAIN_RUN_MODE_STEPPER_TEST)
+ * SERVO_TEST / SERVO_SEQUENCE / STORAGE_NAV / STORAGE_NAV_FAST / STEPPER_TEST /
+ * LINE_FOLLOW / LINE_TRACK。 */
+#define MAIN_RUN_MODE                 (MAIN_RUN_MODE_LINE_TRACK)
 
 static volatile uint32 s_main_tick_pending = 0U;   /* PIT_CH0 累加, 主循环消费 */
 static volatile uint32 s_main_tick_overrun = 0U;   /* 一次消费 >1 的累计差值 */
@@ -181,8 +186,10 @@ int main(void)
 #if (MAIN_RUN_MODE == MAIN_RUN_MODE_STEPPER_TEST)
     /* 不设置底盘位姿。 */
 #elif (MAIN_RUN_MODE == MAIN_RUN_MODE_STORAGE_NAV) || \
-    (MAIN_RUN_MODE == MAIN_RUN_MODE_STORAGE_NAV_FAST)
-    /* 存放区导航：车放在 (0,0)，车头朝 +y（yaw=0）。 */
+    (MAIN_RUN_MODE == MAIN_RUN_MODE_STORAGE_NAV_FAST) || \
+    (MAIN_RUN_MODE == MAIN_RUN_MODE_LINE_FOLLOW) || \
+    (MAIN_RUN_MODE == MAIN_RUN_MODE_LINE_TRACK)
+    /* 存放区导航 / 巡线：车中心放在起点 (0,0)，车头朝 +y（yaw=0）。 */
     chassis_ctrl_set_pose(0.0f, 0.0f, 0.0f);
 #else
     chassis_ctrl_set_pose(MAIN_POS_GRID_TO_M_X(MAIN_POS_NAV_START_X_GRID),
@@ -218,6 +225,12 @@ int main(void)
       (MAIN_RUN_MODE == MAIN_RUN_MODE_STORAGE_NAV_FAST)
     /* 暖机期间保持车头 +y，航点由主循环状态机依次下发。 */
     chassis_ctrl_hold_yaw(0.0f);
+#elif (MAIN_RUN_MODE == MAIN_RUN_MODE_LINE_FOLLOW)
+    /* 底盘先保持停止；正式巡线时由巡线状态机首拍锁航向，标定模式全程不动。 */
+    app_line_follow_init();
+#elif (MAIN_RUN_MODE == MAIN_RUN_MODE_LINE_TRACK)
+    /* 底盘先保持停止；循迹状态机首拍锁航向，2s 后出发。 */
+    app_line_track_init();
 #endif
 
 #if (MAIN_RUN_MODE == MAIN_RUN_MODE_STEPPER_TEST)
@@ -347,6 +360,12 @@ int main(void)
                 }
             }
         }
+    #elif (MAIN_RUN_MODE == MAIN_RUN_MODE_LINE_FOLLOW)
+        /* 暖机 20s → 巡线到各横线停顿 → 第 5 点停完停车；参数见 configLine.h。 */
+        app_line_follow_task(s_main_tick_total * 5U);
+    #elif (MAIN_RUN_MODE == MAIN_RUN_MODE_LINE_TRACK)
+        /* 等 2s → 纯红外循迹 → 每条横线停 2s → 第 5 条后停车；参数见 configLine.h。 */
+        app_line_track_task(s_main_tick_total * 5U);
     #elif (MAIN_RUN_MODE == MAIN_RUN_MODE_POINT_NAV)
 
         /* 路径航点遍历状态机:
