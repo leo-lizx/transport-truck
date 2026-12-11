@@ -167,6 +167,17 @@ void chassis_ctrl_move_to_m_direct(float x_m, float y_m);
 void chassis_ctrl_hold_yaw(float target_yaw_deg);
 
 /**
+ * @brief  车体速度模式：直接给车体系平移速度，内部用 IMU 锁定航向（巡线等外环使用）
+ *         必须每 20ms 内至少刷新一次；连续 60ms 未刷新时平移指令归零并斜坡减速。
+ *         首次调用时切换模式并清控制状态；切到其他指令即退出本模式。
+ * @param  vx_body_mps   车体 X 速度（m/s），按 max_linear_speed_mps 限幅
+ * @param  vy_body_mps   车体 Y 速度（m/s），按 max_linear_speed_y_mps 限幅
+ * @param  hold_yaw_deg  保持的航向角（度）
+ */
+void chassis_ctrl_set_body_velocity(float vx_body_mps, float vy_body_mps,
+                                    float hold_yaw_deg);
+
+/**
  * @brief  原地旋转到指定角度（不改变 x/y 坐标）
  *         旋转完成后 chassis_ctrl_is_arrived() 返回 1.
  *         到达判据: |yaw_err| < CHASSIS_YAW_INPOS_ENTER_DEG 且车体已稳定.

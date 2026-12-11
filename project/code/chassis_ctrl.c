@@ -72,7 +72,8 @@ typedef enum {
     MODE_STOPPED = 0,       /* PWM 持续关闭，不做位置或航向闭环           */
     MODE_YAW_HOLD,          /* 原地航向保持 / rotate_to_deg 复用          */
     MODE_POINT_NAV,         /* 网格点位导航                               */
-    MODE_SINGLE_WHEEL_PID_DEBUG /* 单轮 PID 调试（仅一个轮子给目标）        */
+    MODE_SINGLE_WHEEL_PID_DEBUG, /* 单轮 PID 调试（仅一个轮子给目标）       */
+    MODE_BODY_VELOCITY      /* 外部给车体速度 vx/vy，内部锁航向（巡线）    */
 } ctrl_mode_t;
 
 /** 两点直线导航子状态；不恢复已废弃的独立重对正状态。 */
@@ -228,6 +229,13 @@ static volatile uint8       s_arrived = 1U;
 /* 1 = 正在执行 rotate_to_deg 原地旋转, 到达角度容忍带后置 s_arrived=1 并清零 */
 static volatile uint8       s_rotate_active = 0U;
 volatile uint32 g_chassis_arrival_count = 0U;  /* 到达计数, 不被清零, 串口可观察 */
+
+/* MODE_BODY_VELOCITY：调用方须持续刷新；连续 3 拍（60 ms）未刷新则指令归零，
+ * 由斜坡减速停车，防止上层卡死或传感器失效后车继续跑。 */
+#define CHASSIS_BODY_VEL_TIMEOUT_TICKS  (3U)
+static volatile float s_body_vel_vx_mps = 0.0f;
+static volatile float s_body_vel_vy_mps = 0.0f;
+static volatile uint8 s_body_vel_age    = 0U;
 
 /* 导航目标 */
 static volatile float s_tgt_x_m       = 0.0f;
@@ -1879,6 +1887,19 @@ void chassis_ctrl_task_20ms(void)
         return;
     }
 
+    case MODE_BODY_VELOCITY: {
+        float yerr = chassis_normalize_angle_deg(s_tgt_yaw_deg - s_pose.yaw_deg);
+
+        if (s_body_vel_age < CHASSIS_BODY_VEL_TIMEOUT_TICKS) {
+            ++s_body_vel_age;
+            cmd.vx_body_mps = s_body_vel_vx_mps;
+            cmd.vy_body_mps = s_body_vel_vy_mps;
+        }
+        /* 与 POINT_NAV 平移时相同：开速率内环，不做小角度硬锁。 */
+        cmd.wz_dps = yaw_pi(yerr, 1U, 0U);
+        break;
+    }
+
     default: {  /* MODE_YAW_HOLD / rotate_to_deg */
         float yerr = chassis_normalize_angle_deg(s_tgt_yaw_deg - s_pose.yaw_deg);
         cmd.vx_body_mps = 0.0f;
@@ -1898,8 +1919,9 @@ void chassis_ctrl_task_20ms(void)
     /* 5) 软限位保护：即将撞墙时减速并微调方向.
      * POINT_NAV 模式下跳过: 目标始终是合法内场格, 0.22s 前瞻靠近边墙时
      * 会误触发 BRAKE_SCALE=0.28 + 随机 wz, 表现为行进中反复抖动.
-     * 位置 PD + 实测停车包络已覆盖减速, 软限位只在自由运动模式保留. */
-    if (s_mode != MODE_POINT_NAV) {
+     * 位置 PD + 实测停车包络已覆盖减速, 软限位只在自由运动模式保留.
+     * BODY_VELOCITY 同样跳过: 巡线坐标以起点为原点, 与旧网格地图边界无关. */
+    if ((s_mode != MODE_POINT_NAV) && (s_mode != MODE_BODY_VELOCITY)) {
         chassis_zone_apply_soft_limit_guard(&cmd);
     }
 
@@ -2004,6 +2026,37 @@ void chassis_ctrl_hold_yaw(float target_yaw_deg)
     s_tgt_yaw_deg = chassis_normalize_angle_deg(target_yaw_deg);
     enter_mode(MODE_YAW_HOLD);
     s_arrived = 1U;
+}
+
+void chassis_ctrl_set_body_velocity(float vx_body_mps, float vy_body_mps,
+                                    float hold_yaw_deg)
+{
+    float vx = chassis_clamp_f(vx_body_mps,
+                               -g_chassis_tune_params.max_linear_speed_mps,
+                               g_chassis_tune_params.max_linear_speed_mps);
+    float vy = chassis_clamp_f(vy_body_mps,
+                               -g_chassis_tune_params.max_linear_speed_y_mps,
+                               g_chassis_tune_params.max_linear_speed_y_mps);
+
+    __disable_irq();
+    if (s_mode != MODE_BODY_VELOCITY) {
+        /* 只在首次进入时清状态, 持续刷新不打断斜坡. enter_mode 会清零斜坡,
+         * 从导航中途接续时保留当前车体速度, 由斜坡平滑过渡到新指令, 避免急刹再起步. */
+        float ramp_vx = s_ramp.vx_body_mps;
+        float ramp_vy = s_ramp.vy_body_mps;
+        float ramp_wz = s_ramp.wz_dps;
+
+        enter_mode(MODE_BODY_VELOCITY);
+        s_ramp.vx_body_mps = ramp_vx;
+        s_ramp.vy_body_mps = ramp_vy;
+        s_ramp.wz_dps      = ramp_wz;
+        s_arrived = 0U;
+    }
+    s_tgt_yaw_deg     = chassis_normalize_angle_deg(hold_yaw_deg);
+    s_body_vel_vx_mps = vx;
+    s_body_vel_vy_mps = vy;
+    s_body_vel_age    = 0U;
+    __enable_irq();
 }
 
 void chassis_ctrl_rotate_to_deg(float target_yaw_deg)
