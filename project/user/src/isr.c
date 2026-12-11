@@ -74,7 +74,7 @@ void PIT_IRQHandler(void)
         chassis_ctrl_task_20ms();  // 20ms: 编码器 + 里程计 + PID + 导航
     }
 
-    /* CH2：仅模式 9 初始化，只唤醒主循环，不运行底盘任务。 */
+    /* CH2：仅单模块台架模式（4/5/6/9）初始化，只唤醒主循环，不运行底盘任务。 */
     if(pit_flag_get(PIT_CH2))
     {
         pit_flag_clear(PIT_CH2);

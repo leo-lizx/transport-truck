@@ -69,6 +69,17 @@
  * LINE_FOLLOW / LINE_TRACK。 */
 #define MAIN_RUN_MODE                 (MAIN_RUN_MODE_LINE_TRACK)
 
+/* 单模块台架模式（4/5/6/9）只初始化本模块外设，不初始化底盘和 IMU，
+ * 节拍改由 PIT_CH2 产生；底盘相关模式（1/2/3/7/8）保持原初始化。 */
+#if (MAIN_RUN_MODE == MAIN_RUN_MODE_SUCTION_TEST)   || \
+    (MAIN_RUN_MODE == MAIN_RUN_MODE_SERVO_TEST)     || \
+    (MAIN_RUN_MODE == MAIN_RUN_MODE_SERVO_SEQUENCE) || \
+    (MAIN_RUN_MODE == MAIN_RUN_MODE_STEPPER_TEST)
+#define MAIN_MODE_IS_STANDALONE       (1)
+#else
+#define MAIN_MODE_IS_STANDALONE       (0)
+#endif
+
 static volatile uint32 s_main_tick_pending = 0U;   /* PIT_CH0 累加, 主循环消费 */
 static volatile uint32 s_main_tick_overrun = 0U;   /* 一次消费 >1 的累计差值 */
 static volatile uint32 s_main_tick_total   = 0U;   /* 主循环已消费的 tick 总数 */
@@ -162,12 +173,10 @@ int main(void)
 #endif
 
 #if (MAIN_RUN_MODE == MAIN_RUN_MODE_SUCTION_TEST)
-    /* 先发送两路关闭指令，再进行底盘 IMU 标定。 */
+    /* 只初始化 C15 按键和 D0/D1，两路先发送关闭指令。 */
     app_suction_test_init();
-#endif
-
-#if (MAIN_RUN_MODE == MAIN_RUN_MODE_SERVO_TEST)
-    /* 舵机先停在起始角，再进行底盘 IMU 标定。 */
+#elif (MAIN_RUN_MODE == MAIN_RUN_MODE_SERVO_TEST)
+    /* 只初始化 C30，舵机先停在起始角。 */
     app_servo_test_init();
 #elif (MAIN_RUN_MODE == MAIN_RUN_MODE_SERVO_SEQUENCE)
     app_servo_sequence_init();
@@ -176,15 +185,14 @@ int main(void)
     app_stepper_test_init();
 #endif
 
-#if (MAIN_RUN_MODE == MAIN_RUN_MODE_STEPPER_TEST)
-    /* 模式 9 只测步进：不初始化底盘、IMU、编码器和电机 PWM，
-     * 避免未接 IMU 的台架主板卡在初始化里。 */
+#if (MAIN_MODE_IS_STANDALONE != 0)
+    /* 单模块台架模式：不初始化底盘、IMU、编码器和电机 PWM，
+     * 避免未接 IMU 的台架主板卡在初始化里；也不设置底盘位姿。 */
 #else
     /* 初始化前保持车体静止，供 IMU 零偏标定使用。 */
     chassis_ctrl_init();
 #endif
-#if (MAIN_RUN_MODE == MAIN_RUN_MODE_STEPPER_TEST)
-    /* 不设置底盘位姿。 */
+#if (MAIN_MODE_IS_STANDALONE != 0)
 #elif (MAIN_RUN_MODE == MAIN_RUN_MODE_STORAGE_NAV) || \
     (MAIN_RUN_MODE == MAIN_RUN_MODE_STORAGE_NAV_FAST) || \
     (MAIN_RUN_MODE == MAIN_RUN_MODE_LINE_FOLLOW) || \
@@ -215,12 +223,6 @@ int main(void)
 #elif (MAIN_RUN_MODE == MAIN_RUN_MODE_POINT_NAV)
     /* 暖机期间保持初始航向，随后由航点状态机下发目标。 */
     chassis_ctrl_hold_yaw(0.0f);
-#elif (MAIN_RUN_MODE == MAIN_RUN_MODE_SUCTION_TEST)
-    chassis_ctrl_stop();
-#elif (MAIN_RUN_MODE == MAIN_RUN_MODE_SERVO_TEST)
-    chassis_ctrl_stop();
-#elif (MAIN_RUN_MODE == MAIN_RUN_MODE_SERVO_SEQUENCE)
-    chassis_ctrl_stop();
 #elif (MAIN_RUN_MODE == MAIN_RUN_MODE_STORAGE_NAV) || \
       (MAIN_RUN_MODE == MAIN_RUN_MODE_STORAGE_NAV_FAST)
     /* 暖机期间保持车头 +y，航点由主循环状态机依次下发。 */
@@ -233,8 +235,8 @@ int main(void)
     app_line_track_init();
 #endif
 
-#if (MAIN_RUN_MODE == MAIN_RUN_MODE_STEPPER_TEST)
-    /* 模式 9 不启动 CH0/CH1（其中断会调用底盘任务），
+#if (MAIN_MODE_IS_STANDALONE != 0)
+    /* 单模块台架模式不启动 CH0/CH1（其中断会调用底盘任务），
      * 改用 CH2 只产生 5ms 主循环节拍。 */
     pit_ms_init(PIT_CH2, 5);
 #else
