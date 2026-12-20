@@ -11,7 +11,9 @@ pushd "%OUT%"
 set INC=/I"%REPO%\project\code"
 cl /nologo /W4 /WX /utf-8 /TC %INC% "%REPO%\tests\line\test_line_follow.c" "%REPO%\project\code\line_follow.c" /Fe:test_line_follow.exe || (popd & exit /b 2)
 test_line_follow.exe || (popd & exit /b 3)
-cl /nologo /W4 /WX /utf-8 /TC %INC% "%REPO%\tests\line\test_line_track.c" "%REPO%\project\code\line_track.c" "%REPO%\project\code\line_follow.c" /Fe:test_line_track.exe || (popd & exit /b 4)
+cl /nologo /W4 /WX /utf-8 /TC %INC% /I"%REPO%\tests\line\stubs" "%REPO%\tests\line\test_line_track.c" ^
+ "%REPO%\project\code\line_track.c" "%REPO%\project\code\line_follow.c" "%REPO%\project\code\chassis_pid.c" ^
+ "%REPO%\project\code\chassis_mecanum.c" /Fe:test_line_track.exe || (popd & exit /b 4)
 test_line_track.exe || (popd & exit /b 5)
 popd
 exit /b 0

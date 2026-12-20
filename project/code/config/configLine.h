@@ -24,38 +24,31 @@
  * 模块外沿伸出底板 30 mm；探头中心距模块外沿约 4.5 mm。141 + 30 − 4.5 ≈ 166 mm。
  * 假定模块左右居中安装（探头排中心在车体中线上）。 */
 #define LINE_BAR_AHEAD_M                (0.166f)
-/* 8 路全部压黑才判为停顿横线（横线长 120 mm，宽于探头排约 80 mm）。 */
+/* 通用判据为 8 路全黑。模式 14 在横线窗口另允许只漏一个边探头。 */
 #define LINE_CROSS_MIN_COUNT            (8U)
 /* 横线须连续确认的采样次数（5 ms 一次）。 */
 #define LINE_CROSS_CONFIRM_SAMPLES      (2U)
 
-/* ---- 黑线形状（场地工程图）----
- * 起点直引导线 x = 0，到 y ≈ 0.198 m 开始弯；之后是一段完整的余弦 S 线：
- *   x(y) = A·cos(π·(y − y_apex1) / H)
- * 弯顶在 y_apex1 + k·H（k = 0..3），左右交替；y ≈ 2.078 m 回到中线后直线到顶。
- *   A：弯顶距方块边 150 mm、方块 35 mm → 距中线 167.5 mm；
- *   H：相邻横线间距 470 mm；y_apex1：第 1 条横线 433 mm。
- * 按此模型，起弯点 433 − 235 = 198 mm，与图上"200"一致。 */
-#define LINE_PATH_AMP_M                 (0.168f)
+/* ---- Q-2.X8-3，内框 800 × 2500 mm，蓝色起点为内框底边中点 ----
+ * 直线从 0 到 155 mm，首尾过渡段与中间等间距余弦段相切。
+ * 弯顶距方块边 150 mm，方块宽 35 mm。第 5 块中心在 (0, 2.4825)。 */
+#define LINE_PATH_Y_BEGIN_M             (0.155f)
+#define LINE_PATH_Y_END_M               (2.150f)
+#define LINE_PATH_AMP_M                 (0.1675f)
 #define LINE_PATH_HALF_PERIOD_M         (0.470f)
-#define LINE_PATH_APEX1_Y_M             (0.433f)
+#define LINE_PATH_APEX1_Y_M             (0.435f)
 #define LINE_PATH_APEX_COUNT            (4U)
-
-/* ---- 起点 ---- */
-/* 探头排放在第一个拐角处、直线段的末端（起弯点），排中心压线。
- * 起步时用此 y 和传感器读到的线偏差换算车的场地位姿。 */
-#define LINE_START_BAR_FIELD_Y_M        (0.200f)
-
-/* ---- 停点 ---- */
 #define LINE_STOP_COUNT                 (5U)
-/* 5 条横线 y：间距 470 mm，第 5 条在方块 5 下方 150 mm。横线 x 由黑线模型给出。 */
-#define LINE_CROSS_FIELD_Y_M_INIT       { 0.433f, 0.903f, 1.373f, 1.843f, 2.310f }
+#define LINE_CROSS_FIELD_Y_M_INIT       { 0.435f, 0.905f, 1.375f, 1.845f, 2.315f }
+
+/* 模式 10、13 沿用排中心在起弯点的放车方式。模式 11、14 见下方蓝框配置。 */
+#define LINE_START_BAR_FIELD_Y_M        LINE_PATH_Y_BEGIN_M
 /* 只在预计位置 ±此范围内接受横线；越过上界仍未见横线则按里程计停车。 */
 #define LINE_STOP_WINDOW_M              (0.100f)
 /* 横线确认前此距离内看到过普通线，才用它校正 x。 */
 #define LINE_X_FIX_MAX_GAP_M            (0.030f)
 #define LINE_STOP_DWELL_MS              (2000U)
-/* 停车后等待底盘到位的上限；超时也进入停顿，不让流程卡死。 */
+/* 等待底盘到位的上限。超时后模式 10 进入停顿，模式 11 停车报故障。 */
 #define LINE_STOP_SETTLE_TIMEOUT_MS     (3000U)
 
 /* ---- 前进速度规划（vy，沿 +y）---- */
@@ -85,46 +78,87 @@
 /* 1 = 只读传感器、底盘保持停止，用于标定（手推车观察 Live Watch）；0 = 正式运行。 */
 #define LINE_FOLLOW_SENSOR_ONLY         (0)
 
-/* ======================================================================
- * 模式 11：纯红外循迹（不用场地模型）。
- * 车头锁 0°，vx = 线斜率估计·vy + Kp·偏差；斜率由"里程计 x + 偏差"对 y 差分得到。
- * 8 路全黑 = 横线：原地停 2 s 后继续，第 5 条横线停完停车。
- * 传感器几何、通信、横线判据与模式 10 共用上面的参数。
- * ====================================================================== */
-/* 上电后等待时间：只等 IMU 静止标定，不等模块 20 s 稳定（模块需提前上电）。 */
-#define LINE_TRACK_WARMUP_MS            (2000U)
-#define LINE_TRACK_STOP_COUNT           (5U)
-#define LINE_TRACK_DWELL_MS             (2000U)
-/* 起步/停顿后前进此距离才重新接受横线，防止同一条横线被识别两次。 */
-#define LINE_TRACK_REARM_M              (0.050f)
-/* 单段（横线到横线）最长时间，超时停车报故障。 */
+/* ---- 模式 11、14：蓝框起步，惯导切弯，近站居中。比赛末站停在横线 ---- */
+/* 1 = 探头排中心放在蓝色起点，车中心 y = -166 mm。
+ * 0 = 车中心放在蓝色起点，排中心 y = +166 mm。两种放法都锁 yaw = 0°。 */
+#ifndef LINE_TRACK_START_BAR_AT_BLUE
+#define LINE_TRACK_START_BAR_AT_BLUE    (1)
+#endif
+#define LINE_TRACK_WARMUP_MS            (2000U)  /* 只等 IMU，红外模块须提前上电 */
+#define LINE_TRACK_DWELL_MS             (1000U)  /* 站 1～4 到吸点后观察 */
 #define LINE_TRACK_SEG_TIMEOUT_MS       (8000U)
-
-/* ---- 前进速度 ---- */
-#define LINE_TRACK_V_CRUISE_MPS         (0.50f)
-#define LINE_TRACK_ACCEL_MPS2           (1.50f)
-/* 合速度上限：vy·sqrt(1+斜率²) 不超过此值，斜线段自动降 vy。 */
-#define LINE_TRACK_V_TOTAL_MAX_MPS      (0.90f)
-/* 偏差超过此值时按比例降 vy，给横移留时间（弯道入口）。 */
-#define LINE_TRACK_SLOW_ERR_MM          (12.0f)
-#define LINE_TRACK_V_MIN_MPS            (0.15f)
-
-/* ---- 横移（减抖：偏差低通 + 死区 + 斜率低通 + vx 变化率限制，去掉积分） ---- */
-#define LINE_TRACK_KP_PER_S             (6.0f)
-#define LINE_TRACK_OFFSET_LPF_ALPHA     (0.30f)
-#define LINE_TRACK_DEADBAND_MM          (3.0f)
-#define LINE_TRACK_VX_MAX_MPS           (1.00f)
-#define LINE_TRACK_VX_SLEW_MPS2         (6.0f)
-/* 线斜率 dx/dy 估计：每前进此距离差分一次，再一阶低通。 */
-#define LINE_TRACK_SLOPE_BASE_M         (0.020f)
-#define LINE_TRACK_SLOPE_LPF_ALPHA      (0.50f)
-#define LINE_TRACK_SLOPE_MAX            (1.60f)
-/* 线拐回（偏差与斜率反号且超过此值）时，斜率估计每拍衰减的比例。 */
-#define LINE_TRACK_SLOPE_DECAY_ERR_MM   (6.0f)
-#define LINE_TRACK_SLOPE_DECAY_PER_TICK (0.15f)
-
-/* ---- 丢线 ---- */
-/* 丢线后按最后一侧继续找线并降到最低速；累计前进超过此距离仍未找回则停车报故障。 */
+#define LINE_TRACK_WINDOW_M             (0.090f)
+#define LINE_TRACK_LAST_SEEK_EXTRA_M    (0.015f) /* 模式 14 末站里程到线后继续找线的距离 */
+#define LINE_TRACK_TRIM_TOL_M           (0.010f) /* 模式 14 停车微调每轴目标，末站前移也用此横向容差 */
+#define LINE_TRACK_TRIM_MS              (500U)   /* 超时转入原有停车观察流程 */
+#define LINE_TRACK_PICK_ADVANCE_M       (0.075f)
+#define LINE_TRACK_PICK5_ADVANCE_M      (0.145f) /* 独立试车值，按末站实测修正 */
 #define LINE_TRACK_LOST_MAX_M           (0.080f)
+#define LINE_TRACK_NORMAL_MAX_COUNT     (3U)    /* 4～7 路可能是横线前沿，不能更新纵线偏差 */
+#define LINE_TRACK_VX_FF_GAIN           (1.00f)
+#define LINE_TRACK_VX_MAX_MPS           (1.20f) /* 仅模式 11、14 */
+#define LINE_TRACK_CURVE_AX_MPS2        (6.2f)  /* 低于底盘横向 6.8，给纠偏留余量 */
+#define LINE_TRACK_CENTER_DIST_M        (0.120f)
+#define LINE_TRACK_IR_BEGIN_MM          (8.0f)  /* 跟踪误差小，用惯导 */
+#define LINE_TRACK_IR_MID_MM            (15.0f)
+#define LINE_TRACK_IR_FULL_MM           (25.0f)
+#define LINE_TRACK_KP_PER_S             (7.0f)
+#define LINE_TRACK_CENTER_KP_PER_S      (13.0f) /* 进站收拢，避免只压到部分横线 */
+#define LINE_TRACK_SLOW_BEGIN_M         (0.020f)
+#define LINE_TRACK_SLOW_FULL_M          (0.038f)
+#define LINE_TRACK_ON_LINE_VY_MPS       (0.20f) /* 正常压线纠偏下限，仍服从起步与站前规划 */
+#define LINE_TRACK_RECOVER_VY_MPS       (0.08f) /* 脱线恢复 */
+#define LINE_TRACK_RECOVER_DECEL_MPS2   (8.0f)  /* 丢线时尽快收速，保留 80 mm 内的追线距离 */
+#define LINE_TRACK_LAUNCH_CRUISE_MPS    (0.95f) /* 起点到第一拐点（0~155 mm）纯惯导直行上限 */
+#define LINE_TRACK_LAUNCH_ENTRY_MPS     (0.25f) /* 进入 155 mm 第一拐点时的平稳衔接纵速 */
+#define LINE_TRACK_BEND1_CRUISE_MPS     (0.75f) /* 第一弯（直行转横移）巡航上限 */
+#define LINE_TRACK_BEND1_CENTER_MPS     (0.46f) /* 关闭内切后按原始余弦弯的换向余量限速 */
+#define LINE_TRACK_BEND1_ACCEL_MPS2     (2.5f)
+#define LINE_TRACK_BEND1_DECEL_MPS2     (2.0f)
+#define LINE_TRACK_ENTRY_RAMP_M         (0.035f) /* 首弯斜线两端平滑衔接 */
+#define LINE_TRACK_REARM_M              (0.050f) /* 任务模式分段重启，防同一横线重触发 */
+
+/* 0 恢复中心线。换档不改变内切量。 */
+#ifndef LINE_TRACK_INNER_CUT_MM
+#define LINE_TRACK_INNER_CUT_MM         (25.0f)
+#endif
+
+/* 模式 13 的独立循迹段保留原标定。 */
+#define LINE_MISSION_KP_PER_S           (10.0f)
+#define LINE_MISSION_OFFSET_LPF_ALPHA   (0.30f)
+#define LINE_MISSION_DEADBAND_MM        (1.5f)
+#define LINE_MISSION_VX_SLEW_MPS2       (6.8f)
+
+/* 只改 LINE_TRACK_SPEED 即可换档。保守档沿用满载实测通过的模式 10 参数。 */
+#define LINE_TRACK_SAFE                 (1)
+#define LINE_TRACK_MEDIUM               (2)
+#define LINE_TRACK_FAST                 (3)
+#ifndef LINE_TRACK_SPEED
+#define LINE_TRACK_SPEED                LINE_TRACK_FAST
+#endif
+#if LINE_TRACK_SPEED == LINE_TRACK_SAFE
+#define LINE_TRACK_V_CRUISE_MPS         LINE_V_CRUISE_MPS
+#define LINE_TRACK_V_TOTAL_MAX_MPS      LINE_V_TOTAL_MAX_MPS
+#define LINE_TRACK_ACCEL_MPS2           LINE_ACCEL_MPS2
+#define LINE_TRACK_DECEL_MPS2           LINE_DECEL_MPS2
+#define LINE_TRACK_SEEK_DIST_M          LINE_SEEK_DIST_M
+#define LINE_TRACK_SEEK_SPEED_MPS       LINE_SEEK_SPEED_MPS
+#elif LINE_TRACK_SPEED == LINE_TRACK_MEDIUM
+#define LINE_TRACK_V_CRUISE_MPS         (1.05f)
+#define LINE_TRACK_V_TOTAL_MAX_MPS      (1.05f)
+#define LINE_TRACK_ACCEL_MPS2           (3.5f)
+#define LINE_TRACK_DECEL_MPS2           (5.0f)
+#define LINE_TRACK_SEEK_DIST_M          (0.070f)
+#define LINE_TRACK_SEEK_SPEED_MPS       (0.34f)
+#elif LINE_TRACK_SPEED == LINE_TRACK_FAST
+#define LINE_TRACK_V_CRUISE_MPS         (1.35f)
+#define LINE_TRACK_V_TOTAL_MAX_MPS      (1.35f)
+#define LINE_TRACK_ACCEL_MPS2           (5.5f)
+#define LINE_TRACK_DECEL_MPS2           (7.0f)
+#define LINE_TRACK_SEEK_DIST_M          (0.035f)
+#define LINE_TRACK_SEEK_SPEED_MPS       (0.38f)
+#else
+#error "Select LINE_TRACK_SAFE, LINE_TRACK_MEDIUM or LINE_TRACK_FAST"
+#endif
 
 #endif /* CONFIG_LINE_H */

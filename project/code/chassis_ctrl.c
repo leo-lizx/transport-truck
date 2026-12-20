@@ -61,6 +61,10 @@
 /* 仅当四轮目标和反馈同时接近 0 才停轮；0.003m/s 不会吞掉正常的小角度修正。 */
 #define WHEEL_STOP_TARGET_EPS_MPS         (0.003f)
 #define WHEEL_STOP_FEEDBACK_EPS_MPS       (0.030f)
+/* 仅车体速度模式的明确换向用，方向相反时限幅低于正常起步前馈。 */
+#define BODY_REVERSE_MIN_MPS              (0.05f)
+#define BODY_REVERSE_FULL_MPS             (0.25f)
+#define BODY_REVERSE_MAX_PWM              (650.0f)
 
 /* 软限位保护参数 / 软限位 helpers / apply_soft_limit_guard()
  * 已于 2026-05-13 迁至 chassis_zone.c (chassis_zone_apply_soft_limit_guard).
@@ -228,6 +232,13 @@ static volatile ctrl_mode_t s_mode    = MODE_STOPPED;
 static volatile uint8       s_arrived = 1U;
 /* 1 = 正在执行 rotate_to_deg 原地旋转, 到达角度容忍带后置 s_arrived=1 并清零 */
 static volatile uint8       s_rotate_active = 0U;
+/* rotate_by_deg 多圈旋转：剩余角度 (≠0 表示进行中)、上一拍航向、最终目标航向。
+ * 剩余量大于超前角时把目标设在当前航向前方 ROTATE_LEAD_DEG，只改目标不重入模式，
+ * 控制器连续以限速转动；剩余量进入超前角后切到最终目标，按原 rotate 判据到位。 */
+#define CHASSIS_ROTATE_LEAD_DEG     (90.0f)
+static volatile float       s_rotate_remaining_deg = 0.0f;
+static volatile float       s_rotate_last_yaw_deg  = 0.0f;
+static volatile float       s_rotate_final_deg     = 0.0f;
 volatile uint32 g_chassis_arrival_count = 0U;  /* 到达计数, 不被清零, 串口可观察 */
 
 /* MODE_BODY_VELOCITY：调用方须持续刷新；连续 3 拍（60 ms）未刷新则指令归零，
@@ -622,7 +633,13 @@ static void apply_speed(chassis_body_speed_cmd_t cmd,
                     targets[i], wheel_fb_mps[i],
                     breakaway_target_eps_mps,
                     breakaway_stopped_eps_mps);
-                if (breakaway_allowed != 0U) {
+                float reverse_gain = 0.0f;
+                if (s_mode == MODE_BODY_VELOCITY && !breakaway_allowed &&
+                    targets[i] * wheel_fb_mps[i] < 0.0f) {
+                    reverse_gain = chassis_clamp_f((fabsf(targets[i]) - BODY_REVERSE_MIN_MPS) /
+                                    (BODY_REVERSE_FULL_MPS - BODY_REVERSE_MIN_MPS), 0.0f, 1.0f);
+                }
+                if (breakaway_allowed != 0U || reverse_gain > 0.0f) {
                     float ff_ratio;
                     if (fb_eps < 1e-6f) {
                         ff_ratio = 0.0f;
@@ -635,6 +652,10 @@ static void apply_speed(chassis_body_speed_cmd_t cmd,
                         float floor_pwm = (small_angle_yaw_ff != 0U)
                                         ? CHASSIS_YAW_SMALL_ANGLE_FF_PWM_FLOOR
                                         : pwm_floor_selected[i];
+                        /* 反馈过零后回到原起步/追速逻辑，不叠加两份前馈。 */
+                        if (reverse_gain > 0.0f) {
+                            floor_pwm = fminf(floor_pwm, BODY_REVERSE_MAX_PWM) * reverse_gain;
+                        }
                         float ff_pwm = (targets[i] >= 0.0f) ? floor_pwm : -floor_pwm;
                         pwm_forward_domain += ff_pwm * ff_ratio;
                     }
@@ -951,7 +972,7 @@ static float yaw_pi(float err, uint8 enable_rate_loop, uint8 allow_inpos_lock)
 
     /* ── 外环: MPC 优先, sqrt_controller 兜底 → wz_target ── */
     {
-        float wz_target;
+        float wz_target = 0.0f;
         float rate_err;
         float kp_v, ki_v;
         uint8 mpc_ok = 0U;
@@ -1049,6 +1070,7 @@ static void enter_mode(ctrl_mode_t m)
 {
     s_yaw_in_position = 0;   /* 模式切换强制解锁, 防新目标被旧锁挡住 */
     s_rotate_active   = 0U;
+    s_rotate_remaining_deg = 0.0f;  /* 任何新指令都结束进行中的多圈旋转 */
     s_nav_lock_yaw    = 0U;  /* 默认关闭锁航, move_to_m 主动调用才打开 */
     s_v_along_lpf     = 0.0f;  /* 切换目标时清零 LPF, 避免旧速度残值污染新路径 D 项 */
     s_v_cross_lpf     = 0.0f;
@@ -1099,10 +1121,15 @@ void chassis_ctrl_init(void)
     uint8 i;
 
     g_chassis_tune_params = sanitize(g_chassis_tune_params);
+
+    /* 先拉低四路电机 PWM 再做耗时 1.2s 的 IMU 零偏标定，防止上电/复位期间驱动引脚浮空抽动。 */
+    for (i = 0U; i < (uint8)CHASSIS_WHEEL_COUNT; ++i) {
+        chassis_motor_init(&s_mot[i]);
+    }
+
     chassis_imu_init();
 
     for (i = 0U; i < (uint8)CHASSIS_WHEEL_COUNT; ++i) {
-        chassis_motor_init(&s_mot[i]);
         chassis_encoder_init(&s_enc[i]);
         chassis_pid_init(&s_pid[i],
                          g_chassis_tune_params.wheel_pid_kp[i],
@@ -1900,8 +1927,25 @@ void chassis_ctrl_task_20ms(void)
         break;
     }
 
-    default: {  /* MODE_YAW_HOLD / rotate_to_deg */
-        float yerr = chassis_normalize_angle_deg(s_tgt_yaw_deg - s_pose.yaw_deg);
+    default: {  /* MODE_YAW_HOLD / rotate_to_deg / rotate_by_deg */
+        float yerr;
+
+        if (s_rotate_remaining_deg != 0.0f) {
+            float yaw_now = s_pose.yaw_deg;
+            float remaining = s_rotate_remaining_deg
+                            - chassis_normalize_angle_deg(yaw_now - s_rotate_last_yaw_deg);
+            s_rotate_last_yaw_deg = yaw_now;
+            if (fabsf(remaining) > CHASSIS_ROTATE_LEAD_DEG) {
+                s_tgt_yaw_deg = chassis_normalize_angle_deg(
+                    yaw_now + ((remaining > 0.0f) ? CHASSIS_ROTATE_LEAD_DEG
+                                                  : -CHASSIS_ROTATE_LEAD_DEG));
+                s_rotate_remaining_deg = remaining;
+            } else {
+                s_tgt_yaw_deg = s_rotate_final_deg;
+                s_rotate_remaining_deg = 0.0f;
+            }
+        }
+        yerr = chassis_normalize_angle_deg(s_tgt_yaw_deg - s_pose.yaw_deg);
         cmd.vx_body_mps = 0.0f;
         cmd.vy_body_mps = 0.0f;
         /* 静止保持: 速率PI + 在位锁 */
@@ -1996,17 +2040,12 @@ void chassis_ctrl_move_to_m(float x_m, float y_m, float hold_yaw_deg)
     __enable_irq();
 }
 
-void chassis_ctrl_move_to_m_direct(float x_m, float y_m)
+static void start_direct_move(float x_m, float y_m, chassis_pose_t pose_snap, float hold_yaw_deg)
 {
-    chassis_pose_t pose_snap;
-
-    pose_read_snapshot(&pose_snap);
-
     __disable_irq();
     s_tgt_x_m = x_m;
     s_tgt_y_m = y_m;
-    /* 不预旋转：保存下发瞬间的真实航向，并在直线平移全程保持。 */
-    s_tgt_yaw_deg = pose_snap.yaw_deg;
+    s_tgt_yaw_deg = hold_yaw_deg;
     enter_mode(MODE_POINT_NAV);
     s_point_nav_mode = CHASSIS_POINT_NAV_DIRECT_LINE;
     s_nav_lock_yaw = 1U;
@@ -2019,6 +2058,20 @@ void chassis_ctrl_move_to_m_direct(float x_m, float y_m)
         y_m) != 0U) ? DIRECT_TRACK : DIRECT_SETTLE;
     s_arrived = 0U;
     __enable_irq();
+}
+
+void chassis_ctrl_move_to_m_direct(float x_m, float y_m)
+{
+    chassis_pose_t pose_snap;
+    pose_read_snapshot(&pose_snap);
+    start_direct_move(x_m, y_m, pose_snap, pose_snap.yaw_deg);
+}
+
+void chassis_ctrl_move_to_m_direct_yaw(float x_m, float y_m, float hold_yaw_deg)
+{
+    chassis_pose_t pose_snap;
+    pose_read_snapshot(&pose_snap);
+    start_direct_move(x_m, y_m, pose_snap, chassis_normalize_angle_deg(hold_yaw_deg));
 }
 
 void chassis_ctrl_hold_yaw(float target_yaw_deg)
@@ -2067,6 +2120,29 @@ void chassis_ctrl_rotate_to_deg(float target_yaw_deg)
     __disable_irq();
     s_tgt_yaw_deg = chassis_normalize_angle_deg(target_yaw_deg);
     enter_mode(MODE_YAW_HOLD);  /* 复用 YAW_HOLD: vx=vy=0, 只输出 wz */
+    s_rotate_active = 1U;
+    s_arrived       = 0U;
+    __enable_irq();
+}
+
+void chassis_ctrl_rotate_by_deg(float delta_deg)
+{
+    chassis_pose_t pose_snap;
+    float lead;
+
+    pose_read_snapshot(&pose_snap);
+    lead = (delta_deg > 0.0f) ? CHASSIS_ROTATE_LEAD_DEG : -CHASSIS_ROTATE_LEAD_DEG;
+
+    __disable_irq();
+    enter_mode(MODE_YAW_HOLD);  /* 先清状态（含剩余角），再写本次多圈参数 */
+    s_rotate_final_deg = chassis_normalize_angle_deg(pose_snap.yaw_deg + delta_deg);
+    if (fabsf(delta_deg) > CHASSIS_ROTATE_LEAD_DEG) {
+        s_rotate_remaining_deg = delta_deg;
+        s_rotate_last_yaw_deg  = pose_snap.yaw_deg;
+        s_tgt_yaw_deg = chassis_normalize_angle_deg(pose_snap.yaw_deg + lead);
+    } else {
+        s_tgt_yaw_deg = s_rotate_final_deg;
+    }
     s_rotate_active = 1U;
     s_arrived       = 0U;
     __enable_irq();

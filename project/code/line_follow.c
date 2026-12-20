@@ -7,10 +7,9 @@
 #define LINE_PI_F             (3.14159265f)
 #define LINE_DT_MAX_S         (0.050f)
 #define LINE_PATH_K           (LINE_PI_F / LINE_PATH_HALF_PERIOD_M)
-/* 余弦段的起止 y：第 1 个弯顶前、最后一个弯顶后各四分之一周期（x = 0 处）。 */
-#define LINE_PATH_Y_BEGIN     (LINE_PATH_APEX1_Y_M - (0.5f * LINE_PATH_HALF_PERIOD_M))
-#define LINE_PATH_Y_END       (LINE_PATH_APEX1_Y_M + \
-                               (((float)LINE_PATH_APEX_COUNT - 0.5f) * LINE_PATH_HALF_PERIOD_M))
+#define LINE_LAST_APEX_Y_M    (LINE_PATH_APEX1_Y_M + (LINE_PATH_APEX_COUNT - 1U) * LINE_PATH_HALF_PERIOD_M)
+#define LINE_ENTRY_K          (LINE_PI_F / (LINE_PATH_APEX1_Y_M - LINE_PATH_Y_BEGIN_M))
+#define LINE_EXIT_K           (LINE_PI_F / (LINE_PATH_Y_END_M - LINE_LAST_APEX_Y_M))
 
 static const float s_cross_y_m[LINE_STOP_COUNT] = LINE_CROSS_FIELD_Y_M_INIT;
 
@@ -72,18 +71,32 @@ line_meas_t line_measure(uint8_t raw_state, float last_offset_mm)
     return m;
 }
 
+/* 图纸给定首、末过渡长 280 / 305 mm，不能把中段的 235 mm 四分之一周期外推。
+ * 各用半余弦连接直线和弯顶，确保接点的位置和一阶导数连续。 */
 float line_path_x(float y_m)
 {
-    if ((y_m <= LINE_PATH_Y_BEGIN) || (y_m >= LINE_PATH_Y_END)) {
+    if ((y_m <= LINE_PATH_Y_BEGIN_M) || (y_m >= LINE_PATH_Y_END_M)) {
         return 0.0f;
+    }
+    if (y_m < LINE_PATH_APEX1_Y_M) {
+        return 0.5f * LINE_PATH_AMP_M * (1.0f - cosf(LINE_ENTRY_K * (y_m - LINE_PATH_Y_BEGIN_M)));
+    }
+    if (y_m > LINE_LAST_APEX_Y_M) {
+        return -0.5f * LINE_PATH_AMP_M * (1.0f + cosf(LINE_EXIT_K * (y_m - LINE_LAST_APEX_Y_M)));
     }
     return LINE_PATH_AMP_M * cosf(LINE_PATH_K * (y_m - LINE_PATH_APEX1_Y_M));
 }
 
 float line_path_slope(float y_m)
 {
-    if ((y_m <= LINE_PATH_Y_BEGIN) || (y_m >= LINE_PATH_Y_END)) {
+    if ((y_m <= LINE_PATH_Y_BEGIN_M) || (y_m >= LINE_PATH_Y_END_M)) {
         return 0.0f;
+    }
+    if (y_m < LINE_PATH_APEX1_Y_M) {
+        return 0.5f * LINE_PATH_AMP_M * LINE_ENTRY_K * sinf(LINE_ENTRY_K * (y_m - LINE_PATH_Y_BEGIN_M));
+    }
+    if (y_m > LINE_LAST_APEX_Y_M) {
+        return 0.5f * LINE_PATH_AMP_M * LINE_EXIT_K * sinf(LINE_EXIT_K * (y_m - LINE_LAST_APEX_Y_M));
     }
     return -LINE_PATH_AMP_M * LINE_PATH_K * sinf(LINE_PATH_K * (y_m - LINE_PATH_APEX1_Y_M));
 }

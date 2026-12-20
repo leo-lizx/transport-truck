@@ -114,6 +114,12 @@ static void test_path_model(void)
     float y;
 
     begin_case("path_straight_ends");
+    CHECK_NEAR(line_path_x(0.155f), 0.0f, 1e-6f);
+    CHECK_NEAR(line_path_x(0.295f), 0.08375f, 1e-6f);
+    CHECK_NEAR(line_path_x(1.9975f), -0.08375f, 1e-6f);
+    CHECK_NEAR(line_path_x(2.150f), 0.0f, 1e-6f);
+    CHECK_NEAR(line_path_slope(0.155f), 0.0f, 1e-6f);
+    CHECK_NEAR(line_path_slope(2.150f), 0.0f, 1e-6f);
     CHECK_NEAR(line_path_x(0.10f), 0.0f, 1e-6f);
     CHECK_NEAR(line_path_x(2.20f), 0.0f, 1e-6f);
     CHECK_NEAR(line_path_slope(0.10f), 0.0f, 1e-6f);
@@ -134,7 +140,7 @@ static void test_path_model(void)
     }
 
     begin_case("path_slope_matches_x");
-    for (y = 0.25f; y < 2.0f; y += 0.05f) {
+    for (y = 0.15f; y < 2.20f; y += 0.05f) {
         float num = (line_path_x(y + 1e-3f) - line_path_x(y - 1e-3f)) / 2e-3f;
         CHECK_NEAR(line_path_slope(y), num, 0.01f);
     }
@@ -329,7 +335,7 @@ static void test_iic_fault(void)
 }
 
 /* ---------------- 闭环仿真：真实车按指令运动，传感器按真实线位置生成 ---------------- */
-#define SIM_LINE_HALF_W_MM   (12.5f)   /* 引导线宽 25 mm */
+#define SIM_LINE_HALF_W_MM   (10.0f)   /* 引导线宽 20 mm */
 #define SIM_CROSS_HALF_W_M   (0.010f)  /* 横线宽 20 mm */
 
 static uint8_t sim_sensor(float car_x, float car_y)
@@ -375,7 +381,6 @@ static void run_closed_loop(const char *name, float start_off_mm, float odo_err_
     sim_reset();
     for (n = 0U; n < 400000U; ++n) {
         lf_output_t out;
-        float bar_y = car_y + LINE_BAR_AHEAD_M;
 
         s_in.raw_state = sim_sensor(car_x, car_y);
         s_in.pose_x_m = car_x + odo_dx;
@@ -422,7 +427,7 @@ static void run_closed_loop(const char *name, float start_off_mm, float odo_err_
         car_y += vy * 0.005f;
 
         if (s_lf.state == LF_STATE_RUN) {
-            float e = fabsf(line_path_x(bar_y) - car_x) * 1000.0f;
+            float e = fabsf(line_path_x(car_y + LINE_BAR_AHEAD_M) - car_x) * 1000.0f;
             if (e > max_err_mm) { max_err_mm = e; }
         }
     }
@@ -432,7 +437,7 @@ static void run_closed_loop(const char *name, float start_off_mm, float odo_err_
     CHECK(s_lf.state == LF_STATE_DONE);
     CHECK(stops == LINE_STOP_COUNT);
     CHECK(s_lf.cross_missed == 0U);
-    CHECK(max_err_mm <= 20.0f);          /* 排始终压在 25 mm 宽的线上 */
+    CHECK(max_err_mm <= 20.0f);          /* 排始终压在 20 mm 宽的线上 */
     CHECK(stop_err_mm <= 15.0f);         /* 停在横线上 */
 }
 

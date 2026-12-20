@@ -160,6 +160,9 @@ void chassis_ctrl_move_to_m(float x_m, float y_m, float hold_yaw_deg);
  */
 void chassis_ctrl_move_to_m_direct(float x_m, float y_m);
 
+/** 沿当前位置到目标的直线移动，并在平移和驻车期间锁定显式指定的航向。 */
+void chassis_ctrl_move_to_m_direct_yaw(float x_m, float y_m, float hold_yaw_deg);
+
 /**
  * @brief  切换到航向保持模式：停止位置移动，仅保持指定航向角
  * @param  target_yaw_deg  目标航向角（度）
@@ -184,6 +187,14 @@ void chassis_ctrl_set_body_velocity(float vx_body_mps, float vy_body_mps,
  * @param  target_yaw_deg  目标航向角（度，[-180, +180]）
  */
 void chassis_ctrl_rotate_to_deg(float target_yaw_deg);
+
+/**
+ * @brief  相对当前航向原地旋转 delta_deg 度，可超过 ±180°（如 360° 转一整圈）
+ *         一条指令连续转到位，中途不减速停顿；正值为逆时针。
+ *         完成后 chassis_ctrl_is_arrived() 返回 1，判据同 rotate_to_deg。
+ * @param  delta_deg  相对旋转角（度）
+ */
+void chassis_ctrl_rotate_by_deg(float delta_deg);
 
 /**
  * @brief  启动单轮 PID 调试模式
