@@ -1210,6 +1210,15 @@
             <name>$PROJ_DIR$\..\..\code\app_line_track.c</name>
         </file>
         <file>
+            <name>$PROJ_DIR$\..\..\code\mission_ctrl.c</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\code\mission_log.c</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\code\app_mission.c</name>
+        </file>
+        <file>
             <name>$PROJ_DIR$\..\..\code\app_line_track.h</name>
         </file>
         <file>

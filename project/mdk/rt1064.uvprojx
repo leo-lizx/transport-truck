@@ -635,6 +635,21 @@
               <FilePath>..\code\app_line_track.c</FilePath>
             </File>
             <File>
+              <FileName>mission_ctrl.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\code\mission_ctrl.c</FilePath>
+            </File>
+            <File>
+              <FileName>mission_log.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\code\mission_log.c</FilePath>
+            </File>
+            <File>
+              <FileName>app_mission.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\code\app_mission.c</FilePath>
+            </File>
+            <File>
               <FileName>app_line_track.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\code\app_line_track.h</FilePath>

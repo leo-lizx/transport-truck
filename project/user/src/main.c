@@ -43,6 +43,7 @@
 #include "app_stepper_test.h"
 #include "app_line_follow.h"
 #include "app_line_track.h"
+#include "app_mission.h"
 #include <stdio.h>
 #include "fsl_rtwdog.h"  /* 2s 硬件看门狗 */
 
@@ -51,23 +52,33 @@
 #define printf(...) ((void)0)
 #endif
 
-/* 编译期运行模式，保留原编号。当前默认进入舵机按键序列测试。 */
+/* 编译期运行模式，保留原编号。入口由下方 MAIN_RUN_MODE 选择。 */
 #define MAIN_RUN_MODE_YAW_HOLD        (1)   /* 航向保持调试 */
 #define MAIN_RUN_MODE_SINGLE_WHEEL    (2)   /* 单轮 PID 调试 */
-#define MAIN_RUN_MODE_POINT_NAV       (3)   /* 预设航点导航 */
+#define MAIN_RUN_MODE_POINT_NAV       (3)   /* 纯惯导横移测试：先左后右各 500 mm */
 #define MAIN_RUN_MODE_SUCTION_TEST    (4)   /* C15 按住吸附，松手泄压 */
-#define MAIN_RUN_MODE_SERVO_TEST      (5)   /* FS5323M 舵机 75–105° 往返测试 */
-#define MAIN_RUN_MODE_SERVO_SEQUENCE  (6)   /* 上电自动：90→0→180→90，每步 1.5s */
+#define MAIN_RUN_MODE_SERVO_TEST      (5)   /* BDS300 卸仓台架：C15 开合，C12 回中 */
+#define MAIN_RUN_MODE_SERVO_SEQUENCE  (6)   /* 舵机手动标定：上电 90°，按键粗调 ±10°、微调 ±0.5° */
 #define MAIN_RUN_MODE_STORAGE_NAV     (7)   /* 右下角存放区航点导航，停顿 1s */
 #define MAIN_RUN_MODE_STORAGE_NAV_FAST (8)  /* 同模式 7，停顿 0.3s */
 #define MAIN_RUN_MODE_STEPPER_TEST    (9)   /* 升降步进：回原点 + K1/K2 点动 */
 #define MAIN_RUN_MODE_LINE_FOLLOW     (10)  /* 场地模型前馈 + 红外纠偏：车头锁 0° 走斜线，5 个横线停顿点 */
-#define MAIN_RUN_MODE_LINE_TRACK      (11)  /* 纯红外循迹：等 2s 出发，5 个横线各停 2s */
+#define MAIN_RUN_MODE_LINE_TRACK      (11)  /* 惯导切弯、红外纠偏，过横线直达吸点 */
+#define MAIN_RUN_MODE_VISION_PICK_TEST  (12) /* 视觉微调、吸取、入仓 */
+#define MAIN_RUN_MODE_STATION_LINK_TEST (13) /* 前 1～4 站循迹联调 */
+#define MAIN_RUN_MODE_COMPETITION       (14) /* 五站单仓，右转抽销，完赛后 C15 开合、C12 回中 */
+#define MAIN_RUN_MODE_RIGHT_DROP_TEST   (15) /* C15 启动，试验由 configMission.h 的 MISSION_DROP_TEST_MODE 选择 */
 
 /* 修改此行切换模式：YAW_HOLD / SINGLE_WHEEL / POINT_NAV / SUCTION_TEST /
  * SERVO_TEST / SERVO_SEQUENCE / STORAGE_NAV / STORAGE_NAV_FAST / STEPPER_TEST /
- * LINE_FOLLOW / LINE_TRACK。 */
-#define MAIN_RUN_MODE                 (MAIN_RUN_MODE_LINE_TRACK)
+ * LINE_FOLLOW / LINE_TRACK / VISION_PICK_TEST / STATION_LINK_TEST / COMPETITION /
+ * RIGHT_DROP_TEST。 */
+#define MAIN_RUN_MODE                 (MAIN_RUN_MODE_COMPETITION)
+
+#define MAIN_MODE_IS_MISSION ((MAIN_RUN_MODE == MAIN_RUN_MODE_VISION_PICK_TEST) || \
+                              (MAIN_RUN_MODE == MAIN_RUN_MODE_STATION_LINK_TEST) || \
+                              (MAIN_RUN_MODE == MAIN_RUN_MODE_COMPETITION) || \
+                              (MAIN_RUN_MODE == MAIN_RUN_MODE_RIGHT_DROP_TEST))
 
 /* 单模块台架模式（4/5/6/9）只初始化本模块外设，不初始化底盘和 IMU，
  * 节拍改由 PIT_CH2 产生；底盘相关模式（1/2/3/7/8）保持原初始化。 */
@@ -110,7 +121,7 @@ static uint32 wait_for_tick(void)
     return ticks;
 }
 
-/* 保留原测试起点和网格换算；新赛道坐标不在本次清理范围内。 */
+/* 模式 1、2 沿用原测试起点和网格换算。 */
 #define MAIN_POS_NAV_START_X_GRID     (1.0f)
 #define MAIN_POS_NAV_START_Y_GRID     (5.5f)
 #define MAIN_POS_GRID_TO_M_X(g)       (((float)(g) - 0.5f) * CHASSIS_GRID_STEP_X_M)
@@ -121,7 +132,76 @@ static uint32 wait_for_tick(void)
 #endif
 
 #if (MAIN_RUN_MODE == MAIN_RUN_MODE_POINT_NAV)
-#define MAIN_POINT_NAV_WARMUP_TICKS   (200U)   /* 200 × 5ms = 1s */
+#define MAIN_STRAFE_DISTANCE_M        (0.500f)
+#define MAIN_STRAFE_WARMUP_MS         (1000U)   /* IMU 初始化完成后再等 1 s */
+#define MAIN_STRAFE_PAUSE_MS          (10000U)  /* 左移到位至自动右移的测量时间 */
+#define MAIN_STRAFE_SETTLE_MS         (500U)    /* 记录停稳后的里程，包含停车滑行 */
+#define MAIN_STRAFE_TIMEOUT_MS        (6000U)   /* 任一段超时即终止，不再发车 */
+
+typedef enum {
+    STRAFE_WARMUP, STRAFE_LEFT, STRAFE_LEFT_SETTLE, STRAFE_PAUSE,
+    STRAFE_RIGHT, STRAFE_RIGHT_SETTLE, STRAFE_DONE, STRAFE_TIMEOUT
+} strafe_state_t;
+
+volatile struct {
+    strafe_state_t state;
+    float left_dx_mm;     /* 里程计有符号位移，按实车场地坐标左正右负 */
+    float right_dx_mm;
+} g_strafe_debug;
+
+static void main_strafe_task(uint32 now_ms)
+{
+    static uint32 since_ms;
+    static float start_x_m;
+    uint32 elapsed = now_ms - since_ms;
+    strafe_state_t state = g_strafe_debug.state;
+
+    switch (state) {
+    case STRAFE_WARMUP:
+    case STRAFE_PAUSE: {
+        uint8 left = (state == STRAFE_WARMUP);
+        if (elapsed >= (left ? MAIN_STRAFE_WARMUP_MS : MAIN_STRAFE_PAUSE_MS)) {
+            /* 每段从本段起点横移，避免把左移停车误差算进右移目标。 */
+            chassis_pose_t pose = chassis_ctrl_get_pose();
+            start_x_m = pose.x_m;
+            chassis_ctrl_move_to_m_direct_yaw(
+                start_x_m + (left ? MAIN_STRAFE_DISTANCE_M : -MAIN_STRAFE_DISTANCE_M),
+                pose.y_m, 0.0f);
+            since_ms = now_ms;
+            g_strafe_debug.state = left ? STRAFE_LEFT : STRAFE_RIGHT;
+        }
+        break;
+    }
+    case STRAFE_LEFT:
+    case STRAFE_RIGHT:
+        if (chassis_ctrl_is_arrived()) {
+            chassis_ctrl_stop();
+            since_ms = now_ms;
+            g_strafe_debug.state = (state == STRAFE_LEFT) ? STRAFE_LEFT_SETTLE : STRAFE_RIGHT_SETTLE;
+        } else if (elapsed >= MAIN_STRAFE_TIMEOUT_MS) {
+            chassis_ctrl_stop();
+            g_strafe_debug.state = STRAFE_TIMEOUT;
+        }
+        break;
+    case STRAFE_LEFT_SETTLE:
+    case STRAFE_RIGHT_SETTLE:
+        if (elapsed >= MAIN_STRAFE_SETTLE_MS) {
+            float dx_mm = (chassis_ctrl_get_pose().x_m - start_x_m) * 1000.0f;
+            if (state == STRAFE_LEFT_SETTLE) {
+                g_strafe_debug.left_dx_mm = dx_mm;
+                /* 延用左移停车时刻计时，停稳时间包含在 10 s 内。 */
+                g_strafe_debug.state = STRAFE_PAUSE;
+            } else {
+                g_strafe_debug.right_dx_mm = dx_mm;
+                g_strafe_debug.state = STRAFE_DONE;
+            }
+        }
+        break;
+    case STRAFE_DONE:
+    case STRAFE_TIMEOUT:
+        break;
+    }
+}
 #endif
 
 #if (MAIN_RUN_MODE == MAIN_RUN_MODE_STORAGE_NAV) || \
@@ -151,7 +231,7 @@ static uint32 wait_for_tick(void)
 /*
  * 把 main 内 KP/KI/KD 写进 chassis_tune_params, 仅覆盖被调试的那一个轮子,
  * 其余轮子的 PID 维持编译期初始化值不动. 在 chassis_ctrl_init 之后调用.
- */
+ */6
 static void main_apply_debug_wheel_pid(void)
 {
     chassis_tune_params_t tune_params;
@@ -176,7 +256,7 @@ int main(void)
     /* 只初始化 C15 按键和 D0/D1，两路先发送关闭指令。 */
     app_suction_test_init();
 #elif (MAIN_RUN_MODE == MAIN_RUN_MODE_SERVO_TEST)
-    /* 只初始化 C30，舵机先停在起始角。 */
+    /* 仅 C15、C12 和 P7.6/D14，卸仓舵机直接锁仓，不驱动转台。 */
     app_servo_test_init();
 #elif (MAIN_RUN_MODE == MAIN_RUN_MODE_SERVO_SEQUENCE)
     app_servo_sequence_init();
@@ -193,11 +273,12 @@ int main(void)
     chassis_ctrl_init();
 #endif
 #if (MAIN_MODE_IS_STANDALONE != 0)
-#elif (MAIN_RUN_MODE == MAIN_RUN_MODE_STORAGE_NAV) || \
+#elif (MAIN_RUN_MODE == MAIN_RUN_MODE_POINT_NAV) || \
+    (MAIN_RUN_MODE == MAIN_RUN_MODE_STORAGE_NAV) || \
     (MAIN_RUN_MODE == MAIN_RUN_MODE_STORAGE_NAV_FAST) || \
     (MAIN_RUN_MODE == MAIN_RUN_MODE_LINE_FOLLOW) || \
-    (MAIN_RUN_MODE == MAIN_RUN_MODE_LINE_TRACK)
-    /* 存放区导航 / 巡线：车中心放在起点 (0,0)，车头朝 +y（yaw=0）。 */
+    (MAIN_RUN_MODE == MAIN_RUN_MODE_LINE_TRACK) || MAIN_MODE_IS_MISSION
+    /* 初始里程计清零，车头朝 +y。模式 10/11 暖机后按探头排位置写入场地坐标。 */
     chassis_ctrl_set_pose(0.0f, 0.0f, 0.0f);
 #else
     chassis_ctrl_set_pose(MAIN_POS_GRID_TO_M_X(MAIN_POS_NAV_START_X_GRID),
@@ -221,7 +302,7 @@ int main(void)
 #elif (MAIN_RUN_MODE == MAIN_RUN_MODE_YAW_HOLD)
     chassis_ctrl_hold_yaw(MAIN_POS_NAV_HOLD_YAW_DEG);
 #elif (MAIN_RUN_MODE == MAIN_RUN_MODE_POINT_NAV)
-    /* 暖机期间保持初始航向，随后由航点状态机下发目标。 */
+    /* 暖机期间保持初始航向，随后按车头朝向 0° 横移。 */
     chassis_ctrl_hold_yaw(0.0f);
 #elif (MAIN_RUN_MODE == MAIN_RUN_MODE_STORAGE_NAV) || \
       (MAIN_RUN_MODE == MAIN_RUN_MODE_STORAGE_NAV_FAST)
@@ -233,6 +314,8 @@ int main(void)
 #elif (MAIN_RUN_MODE == MAIN_RUN_MODE_LINE_TRACK)
     /* 底盘先保持停止；循迹状态机首拍锁航向，2s 后出发。 */
     app_line_track_init();
+#elif MAIN_MODE_IS_MISSION
+    app_mission_init((mission_mode_t)MAIN_RUN_MODE);
 #endif
 
 #if (MAIN_MODE_IS_STANDALONE != 0)
@@ -366,120 +449,12 @@ int main(void)
         /* 暖机 20s → 巡线到各横线停顿 → 第 5 点停完停车；参数见 configLine.h。 */
         app_line_follow_task(s_main_tick_total * 5U);
     #elif (MAIN_RUN_MODE == MAIN_RUN_MODE_LINE_TRACK)
-        /* 等 2s → 纯红外循迹 → 每条横线停 2s → 第 5 条后停车；参数见 configLine.h。 */
+        /* 横线只校准，吸点刹停，末站结束。参数见 configLine.h。 */
         app_line_track_task(s_main_tick_total * 5U);
+    #elif MAIN_MODE_IS_MISSION
+        app_mission_task();
     #elif (MAIN_RUN_MODE == MAIN_RUN_MODE_POINT_NAV)
-
-        /* 路径航点遍历状态机:
-         *   暖机 1s → 依次下发航点 → 全程结束后驻停于终点.
-         *
-         *   标志位: chassis_ctrl_is_arrived() (chassis 内部 s_arrived)
-         *     == 0: 行驶中 / 旋转中 (发车时由 move_to_grid / rotate_to_deg 内部清零)
-         *     == 1: 已到达当前目标
-         *   到达后立即更新索引并派发下一个航点, 自动将标志位清零; 全程结束驻停. */
-        {
-            /* 航点描述: { x(格), y(格), yaw(°) }
-             *   x/y = 网格坐标, 运行时自动换算为米
-             *   yaw = 传给 chassis_ctrl_move_to_m() 的目标航向角 */
-            typedef struct { float x; float y; float yaw; } s_nav_wp_t;
-
-            /* ═══════════ 航点序列 — 改这里 ═══════════ */
-            static const s_nav_wp_t s_wps[] = {
-                /*    x格    y格    yaw°   说明 */
-                {   1.0f, 10.0f,  0.0f },
-                {  14.0f, 10.0f,  0.0f },
-                {  14.0f,  1.0f,  0.0f },
-                {   1.0f,  1.0f,  0.0f },
-
-                {   1.0f, 3.0f,  0.0f },
-                {  14.0f, 3.0f,  0.0f },
-                {  14.0f,  5.0f,  0.0f },
-                {   1.0f,  5.0f,  0.0f },
-
-                {   1.0f, 7.0f,  0.0f },
-                {  14.0f, 7.0f,  0.0f },
-                {  14.0f,  9.0f,  0.0f },
-                {   1.0f,  9.0f,  0.0f },
-
-                {   1.0f, 10.0f,  0.0f },
-                {  14.0f, 10.0f,  0.0f },
-                {  14.0f,  1.0f,  0.0f },
-                {   1.0f,  1.0f,  0.0f },
-
-                {  11.0f, 1.0f,  0.0f },
-                {  11.0f, 10.0f,  0.0f },
-                {  9.0f,  10.0f,  0.0f },
-                {   9.0f,  1.0f,  0.0f },
-
-                {  1.0f, 2.0f,  0.0f },
-                {  1.0f, 3.0f,  0.0f },
-                {  1.0f, 4.0f,  0.0f },
-                {  2.0f, 4.0f,  0.0f },
-
-                {  3.0f, 4.0f,  0.0f },
-                {  10.0f, 3.0f,  0.0f },
-                {  1.0f, 4.0f,  0.0f },
-                {  2.0f, 4.0f,  0.0f },
-
-                {  1.0f, 5.50f,  0.0f },
-
-            };
-
-            static uint8  s_wp_idx       = 0U;   /* 当前航点索引 (0 起, 到 count 停止) */
-            static uint16 s_warmup_ticks = 0U;   /* 暖机计数 (5ms tick) */
-            static uint8  s_nav_started  = 0U;   /* 0=暖机中, 1=遍历进行中 */
-
-#define S_NAV_DISPATCH(wp)                                                   \
-    chassis_ctrl_move_to_m(MAIN_POS_GRID_TO_M_X((wp)->x),                   \
-                           MAIN_POS_GRID_TO_M_Y((wp)->y),                   \
-                           (wp)->yaw)
-
-            if (!s_nav_started) {
-                /* 暖机: 等待 IMU KF + 编码器 LPF + 静止窗口全部就绪 */
-                if (++s_warmup_ticks >= MAIN_POINT_NAV_WARMUP_TICKS) {
-                    s_nav_started = 1U;
-                    /* 派发首个航点; chassis 内部置 s_arrived=0 → 标志位: 未到 */
-                    S_NAV_DISPATCH(&s_wps[0]);
-                }
-            } else if (s_wp_idx < (uint8)(sizeof(s_wps) / sizeof(s_wps[0]))) {
-                /* chassis_ctrl_is_arrived() == 1 → 标志位: 已到 → 遍历下一个 */
-                if (chassis_ctrl_is_arrived()) {
-                    s_wp_idx++;   /* 更新索引 */
-                    if (s_wp_idx < (uint8)(sizeof(s_wps) / sizeof(s_wps[0]))) {
-                        /* 派发下一航点; chassis 内部清零 s_arrived → 标志位: 未到 */
-                        S_NAV_DISPATCH(&s_wps[s_wp_idx]);
-                    }
-                    /* s_wp_idx == count: 全程结束, 车驻停于终点 (1,5.5) */
-                }
-            }
-
-#undef S_NAV_DISPATCH
-
-#if DEBUG_UART_ENABLE
-            /* 调试串口开启时每 50ms 读取并打印，关闭时不计算日志数据。 */
-            {
-                static uint8 s_pos_div = 0U;
-                if (++s_pos_div >= 10U) {
-                    chassis_pose_t pose;
-                    float tgt_x, tgt_y, dx, dy, dist_sq;
-                    s_pos_div = 0U;
-                    pose = chassis_ctrl_get_pose();
-                    chassis_ctrl_get_point_nav_target_m(&tgt_x, &tgt_y);
-                    dx      = tgt_x - pose.x_m;
-                    dy      = tgt_y - pose.y_m;
-                    dist_sq = dx * dx + dy * dy;
-                    printf("%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%d,%lu\n",
-                           pose.x_m, pose.y_m,
-                           tgt_x, tgt_y,
-                           dist_sq,
-                           pose.yaw_deg,
-                           (int)chassis_ctrl_is_arrived(),
-                           (int)s_wp_idx,
-                           (unsigned long)g_chassis_arrival_count);
-                }
-            }
-#endif
-        }
+        main_strafe_task(s_main_tick_total * 5U);
     #endif
     }
 }
