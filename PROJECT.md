@@ -17,10 +17,12 @@
 | 显示屏 | IPS200（驱动保留，旧菜单已移除） (SPI3, SCK=B0 MOSI=B1 RST=B2 DC=C19 CS=B3 BL=C18) |
 | 按键 | K1~K4 (C15~C12)；模式 4 使用 C15，按下低有效 |
 | 吸盘独立测试 | 模式 4：D0／P17.1 控泵，D1／P18.1 控阀，PWM1 子模块 3 A／B；[接线与测试](docs/吸盘模式4接线与测试.md) |
-| 舵机独立测试 | 模式 5：FeETech FS5323M 经 P16／C30（PWM4 子模块 2 A），300 Hz、官方公式 0.5–2.5 ms（与 500–2500 µs 量程一致）、75–105° 往返；参数见 [configServo.h](project/code/config/configServo.h) |
-| 升降步进测试 | 默认模式 9：RMN28 驱动器 + FSK30 丝杆（导程 12 mm，1/8 细分）；D12 脉冲、C16 方向（P5 TX，第 4 针）、D4 限位（按下导通），GPT1 中断产生脉冲；上电回原点后 K1/K2 点动 10 mm、K3 回原点、K4 软件停脉冲（不切电）；见 [接线与测试](docs/升降步进模式9接线与测试.md) |
-| 舵机上电序列测试 | 模式 6：上电自动执行一个周期 90° → 0° → 180° → 90°，每次转动后停顿 1.5 s，结束停在 90° 不再动作；无需按键；底盘 STOP。0–180° 对应 0.5–2.5 ms，在 FS5323M 额定量程内，但首次仍须卸载机构空载确认机械限位；指令角度不代表实测角度 |
-| 预留串口 | LPUART4 (C16/C17) + LPUART1 (B12/B13)，保留 app_link 的既有协议；模式 9 的 C16 已作 DIR，不得同时启用 UART4 TX |
+| 舵机独立测试 | 模式 5 使用 P7.6 / D14 控制 BDS300 卸仓，独立 5 V 供电并共地。上电或复位直接锁仓，C15 首次开仓、再次锁仓。C12 回中保持，之后按 C15 先锁仓。参数见 [configServo.h](project/code/config/configServo.h) |
+| 升降步进测试 | 模式 9：RMN28 驱动器 + FSK30 丝杆（导程 12 mm，1/8 细分）；D12 脉冲、B12 方向（P15.4）、D4 限位（按下导通），GPT1 中断产生脉冲；上电回原点后 K1/K2 点动 10 mm、K3 回原点、K4 软件停脉冲（不切电）；见 [接线与测试](docs/升降步进模式9接线与测试.md) |
+| 舵机手动标定 | 模式 6 上电到 90° 后保持。C15/C14 分别加减 10°，C13/C12 分别加减 0.5°，长按只调一步。IAR Live Watch 可读写 `g_servo_cmd_deg`，指令角范围 0–180°。 |
+| 视觉串口 | 模式 12–15 用 P5 的 LPUART4（C16/C17）接收 OpenART 数据。B12 已作步进方向，不可同时启用 UART1 TX。 |
+| 完整比赛 | 模式 14 默认从蓝色起点自动出发。回零后先转至右侧 30.5° 并降至 130 mm，再执行五站巡线取装和整箱卸货。无需按 C15。用 Live Watch 查看 `g_mission_debug.run_ms`、`cross_missed`、`skipped` 和 `fault`。 |
+| 单站试抓与整箱卸货 | 模式 15 预热后短按 C15 启动。按 `MISSION_DROP_TEST_MODE` 摆车，`MISSION_DROP_UNLOAD` 在第 5 站取块并卸箱，`MISSION_DROP_RIGHT` 在第 1 站右侧试抓。用 Live Watch 看 `g_mission_debug`，详见[运行模式说明](docs/运行模式说明.md)。 |
 | 调试串口 | 115200bps 8N1, VOFA+ FireWater 协议 |
 
 ## 编译
@@ -68,8 +70,8 @@ Project → Rebuild All  (或 Ctrl+F7 单文件编译)
 |------|------|
 | [project/user/src/main.c](project/user/src/main.c) | 系统初始化、主循环调度、5ms tick 节拍 |
 | [project/code/app_suction_test.c](project/code/app_suction_test.c) | 模式 4：C15 按住吸附、松手泄压 2 秒后关阀；底盘 STOP |
-| [project/code/app_servo_test.c](project/code/app_servo_test.c) | 模式 5：75–105° 自动扫动；底盘 STOP |
-| [project/code/app_servo_sequence.c](project/code/app_servo_sequence.c) | 模式 6：上电自动执行 90→0→180→90 单周期，每步 1.5s；底盘 STOP |
+| [project/code/app_servo_test.c](project/code/app_servo_test.c) | 模式 5 使用 C15 控制 BDS300 卸仓，C12 回中，底盘停止 |
+| [project/code/app_servo_sequence.c](project/code/app_servo_sequence.c) | 模式 6：按键与 Live Watch 手动调角 |
 | [project/code/app_stepper_test.c](project/code/app_stepper_test.c) | 模式 9：升降步进回原点与按键点动；底盘 STOP |
 | [project/user/src/isr.c](project/user/src/isr.c) | PIT/UART/GPT1 中断入口 |
 | [project/code/chassis_ctrl.c](project/code/chassis_ctrl.c) | 底盘顶层控制 (IMU→里程计→导航→运动学→PID→电机) |
