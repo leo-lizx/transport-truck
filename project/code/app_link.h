@@ -59,7 +59,8 @@ typedef enum
     APP_LINK_TYPE_BOX_CLASS  = 0x02,    /* 视觉 → 主控: 物体分类 (识别 tour) */
     APP_LINK_TYPE_POSE_HINT    = 0x03,  /* 主控 → 视觉: 位姿回灌 (后续) */
     APP_LINK_TYPE_HEARTBEAT    = 0x10,  /* 视觉 → 主控: 心跳, 载荷 1B seq */
-    APP_LINK_TYPE_RECOG_REQUEST = 0x11  /* 主控 → 视觉: 指定识别类型和请求编号 */
+    APP_LINK_TYPE_RECOG_REQUEST = 0x11, /* 主控 → 视觉: 指定识别类型和请求编号 */
+    APP_LINK_TYPE_BLOCK_OFFSET = 0x12   /* 视觉 → 主控: 臂系偏差，连续广播 */
 } app_link_type_e;
 
 /*-- BOX_CLASS 帧载荷常量 (识别 tour) -----------------------------------------------------------------------------
@@ -251,6 +252,28 @@ typedef struct
  * 备注: 业务层应配合 frame_id 变化和 stamp_ms 抗陈旧来判定 "新一帧已到"
  *-----------------------------------------------------------------------------------------------------------------*/
 void app_link_get_box_class_snapshot(app_link_box_class_snapshot_t *out);
+
+/* UART4 (P5)，两个有符号小端偏差。MM_VALID 决定单位为 0.1 mm 或 0.1 px。 */
+#define APP_LINK_BLOCK_OFFSET_LEN    (8U)
+#define APP_LINK_BLOCK_FOUND         (0x01U)
+#define APP_LINK_BLOCK_MM_VALID      (0x02U)
+#define APP_LINK_BLOCK_IN_PICK_ROI   (0x04U)
+
+typedef struct
+{
+    uint32 stamp_ms;             /* 与 app_link_get_ms() 同源 */
+    uint32 frame_id;             /* 主控接收计数，与相机 seq 分开 */
+    int16  ex_0p1;
+    int16  ey_0p1;
+    uint8  seq;
+    uint8  flags;
+    uint8  conf;
+    uint8  area_div8;
+    uint8  valid;                /* 快照有效与找到方块是两个条件 */
+} app_link_block_offset_snapshot_t;
+
+/* seq-lock 读取最近一帧。未收到或重试耗尽时 valid=0。 */
+void app_link_get_block_offset_snapshot(app_link_block_offset_snapshot_t *out);
 
 #ifdef __cplusplus
 }

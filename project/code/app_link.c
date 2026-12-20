@@ -11,7 +11,7 @@
  *   1. 状态机式逐字节解析, 任意非法字节均 fallback 到等 SOF1, 不会卡死
  *   2. CRC8 查表实现 (256 B ROM), 单帧 (194B) 校验 < 50 µs
  *   3. 字节超时: 50 ms 内未收到下一字节 → 状态机复位 (防止半截帧污染下一帧)
- *   4. OpenART1/UART4 只接收 MAP/HEARTBEAT; OpenART2/UART1 只接收 BOX_CLASS/HEARTBEAT
+ *   4. OpenART1/UART4 接收 MAP/BLOCK_OFFSET/HEARTBEAT; OpenART2/UART1 只接收 BOX_CLASS/HEARTBEAT
  *   5. MAP 帧: 兼容 LEN=192 纯地图与 LEN=194 地图+车辆坐标; 地图字符非法则丢弃
  *   6. 地图字符按 app_link.h 中的载荷编码写入通信层地图快照
  *   7. 不调用任何阻塞 API, 不分配堆内存
@@ -122,6 +122,42 @@ static volatile uint32 s_box_cls_frame_id = 0U;
 static volatile uint8  s_box_cls_valid    = 0U;
 static volatile uint8  s_box_cls_last_vseq = 0U;
 static volatile uint8  s_box_cls_vseq_seen = 0U;
+
+/* 只在 UART4 (P5) 完整帧写入时更新，地图与分类各自的序号不受影响。 */
+static volatile uint32 s_block_seq;
+static volatile app_link_block_offset_snapshot_t s_block;
+
+static void commit_block_offset(const uint8 *p)
+{
+    ++s_block_seq;
+    __DMB();
+    s_block.seq = p[0];
+    s_block.flags = p[1];
+    s_block.ex_0p1 = (int16)((uint16)p[2] | ((uint16)p[3] << 8));
+    s_block.ey_0p1 = (int16)((uint16)p[4] | ((uint16)p[5] << 8));
+    s_block.conf = p[6];
+    s_block.area_div8 = p[7];
+    s_block.stamp_ms = s_ms_now;
+    ++s_block.frame_id;
+    s_block.valid = 1U;
+    __DMB();
+    ++s_block_seq;
+}
+
+void app_link_get_block_offset_snapshot(app_link_block_offset_snapshot_t *out)
+{
+    uint32 retry;
+    for (retry = 0U; retry < APP_LINK_BOX_CLASS_RETRY_MAX; ++retry)
+    {
+        uint32 seq = s_block_seq;
+        if ((seq & 1U) != 0U) { continue; }
+        __DMB();
+        *out = s_block;
+        __DMB();
+        if (seq == s_block_seq) { return; }
+    }
+    out->valid = 0U;
+}
 
 static inline void stats_inc_seq_drop(app_link_port_e port);
 
@@ -612,6 +648,24 @@ static void dispatch_frame(app_link_port_e port, const app_link_parser_t *parser
             break;
         }
 
+        case APP_LINK_TYPE_BLOCK_OFFSET:
+            if (port != APP_LINK_PORT_MAP)
+            {
+                stats_inc_unknown_type(port);
+                break;
+            }
+            if ((parser->rx_len != APP_LINK_BLOCK_OFFSET_LEN) ||
+                (parser->rx_payload[6] > 100U))
+            {
+                stats_inc_len_err(port);
+                break;
+            }
+            commit_block_offset(parser->rx_payload);
+            stats_inc_ok(port);
+            g_link_last_map_link_ms = s_ms_now;
+            g_link_last_hb_ms = s_ms_now;
+            break;
+
         case APP_LINK_TYPE_BOX_CLASS:
         {
             uint8 obj_kind;
@@ -707,6 +761,12 @@ void app_link_init(void)
     s_car_snap_valid   = 0U;
     __DMB();
     s_car_seq++;
+
+    ++s_block_seq;
+    __DMB();
+    s_block = (app_link_block_offset_snapshot_t){0};
+    __DMB();
+    ++s_block_seq;
 
     /* BOX_CLASS 快照清零 */
     s_box_cls_seq++;
