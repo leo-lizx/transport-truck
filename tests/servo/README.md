@@ -1,17 +1,11 @@
 # 舵机应用主机行为测试
 
-直接编译真实 `project/code/app_servo_test.c`（模式 5）和
-`project/code/app_servo_sequence.c`（模式 6），用桩替代
-`servo_init()` / `servo_set_angle()`，核对扫动与上电序列的边界、节拍和回绕。
-测试不复制应用逻辑，也不证明 PWM 波形、舵机供电或实际转角。
+模式 5 编译真实应用与 `drv_servo.c`，用 GPIO、PWM 桩核对 C15、C12 输入和 D14 输出。模式 6 使用转台舵机桩。主机测试不验证实车转角、供电和实际波形。
 
-覆盖：
-
-- 模式 5：初始化只调用驱动初始化、首帧只对时、步进间隔边界、上/下限换向、
-  合并节拍只走一步、重新初始化回到起始角、`uint32_t` 回绕。
-- 模式 6：初始化停在 90°、1.5 s 后去 0°、完整
-  90°→0°→180°→90° 周期、完成后不再动作、合并节拍只推进一步、
-  回绕、重新初始化重新跑周期。
+- 模式 5 覆盖上电直接锁仓、开仓和抽销中复位、C15 首次开仓、再次锁仓，C12 从两端回中保持、两键同时按下回中优先、回中后 C15 先锁仓、长按、上电按住、去抖、丢帧、时间回绕、运动中反向与限速。按实车方向检查 D14 脉宽下降时快速抽销、上升时慢速插销。
+- 模式 6：上电保持 90°、四键粗调与微调、按键去抖、长按只调一次、
+  重启时按住须先松开、Live Watch 与按键交替调角、端点限幅和回写。
+  复用 `tests/stepper/stubs/zf_driver_gpio.h` 的四键声明，执行固件相同的按键扫描代码。
 
 ## Windows／MSVC 运行
 
@@ -25,36 +19,18 @@ if (-not $vsRoot) { throw '未找到 MSVC C++ 工具链' }
 $devScript = Join-Path $vsRoot 'VC\Auxiliary\Build\vcvars64.bat'
 $buildDir = Join-Path ([IO.Path]::GetTempPath()) 'transport-servo-host-tests'
 New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
-$command = 'call "' + $devScript + '" >nul && cl /nologo /W4 /WX /utf-8 /TC /I"' + $repoRoot + '\project\code" "' + $repoRoot + '\tests\servo\test_app_servo_test.c" "' + $repoRoot + '\project\code\app_servo_test.c" /Fe:test_app_servo_test.exe && test_app_servo_test.exe'
-Push-Location $buildDir
+Push-Location -LiteralPath $buildDir
 try {
-    & cmd.exe /d /s /c $command
-    if ($LASTEXITCODE -ne 0) { throw '编译或行为测试失败' }
+    foreach ($app in 'servo_test', 'servo_sequence') {
+        $test = if ($app -eq 'servo_sequence') { 'servo_sequence_test' } else { 'servo_test' }
+        $driver = if ($app -eq 'servo_test') { ' "' + $repoRoot + '\project\code\drv_servo.c"' } else { '' }
+        $command = 'call "' + $devScript + '" >nul && cl /nologo /W4 /WX /utf-8 /TC /I"' + $repoRoot + '\tests\servo\stubs" /I"' + $repoRoot + '\tests\stepper\stubs" /I"' + $repoRoot + '\project\code" "' + $repoRoot + '\tests\servo\test_app_' + $test + '.c" "' + $repoRoot + '\project\code\app_' + $app + '.c"' + $driver + ' /Fe:test_' + $app + '.exe && test_' + $app + '.exe'
+        & cmd.exe /d /c $command
+        if ($LASTEXITCODE -ne 0) { throw "$app 编译或行为测试失败" }
+    }
 } finally {
     Pop-Location
 }
 ```
 
-模式 6 的序列测试用同一个命令，但要把测试源文件换成
-`test_app_servo_sequence_test.c`、应用源文件换成
-`project/code/app_servo_sequence.c`，exe 名可改为
-`test_app_servo_sequence_test.exe`。
-
-通过时输出各用例的 `PASS` 和总计，进程退出码为 0。实机测试仍须空载、
-先确认供电、方向与机械限位。
-
-## 模式 6 上电序列
-
-默认 `MAIN_RUN_MODE_SERVO_SEQUENCE`（6），卸载机构后上电：
-
-| 时间（上电算） | 动作 |
-|---|---|
-| 0 s | 停在 90° |
-| +1.5 s | 发 0° |
-| +3.0 s | 发 180° |
-| +4.5 s | 发 90°，周期结束，不再动作 |
-
-不需要按键；重新上电才会再跑一次。0° 与 180° 对应 0.5/2.5 ms，
-在 FS5323M 的 500–2500 µs 额定量程内，但仍是两端极限位置，
-首次必须空载确认没有撞限位。PWM 指令测试不证明真实角度、波形、
-供电或机械安全，仍须烧录实测。
+通过时两组测试都输出 `0 failures`。实机标定步骤见[运行模式说明](../../docs/运行模式说明.md)的模式 5 和模式 6。

@@ -1,64 +1,105 @@
 #include "app_servo_sequence.h"
 
 #include "config/configServo.h"
+#include "config/pinMap.h"
 #include "drv_servo.h"
+#include "zf_driver_gpio.h"
 
-typedef enum
+volatile float g_servo_cmd_deg;
+
+static float s_applied_deg;
+
+#define SERVO_KEY_COUNT             (4U)
+#define SERVO_KEY_STABLE_SAMPLES    (4U)   /* 4 × 5ms = 20ms 去抖 */
+
+static const gpio_pin_enum s_key_pins[SERVO_KEY_COUNT] = {
+    KEY_K1_PIN, KEY_K2_PIN, KEY_K3_PIN, KEY_K4_PIN
+};
+static const float s_key_deltas[SERVO_KEY_COUNT] = {
+    SERVO_SEQ_COARSE_STEP_DEG, -SERVO_SEQ_COARSE_STEP_DEG,
+    SERVO_SEQ_FINE_STEP_DEG, -SERVO_SEQ_FINE_STEP_DEG
+};
+static uint8_t s_key_raw[SERVO_KEY_COUNT];
+static uint8_t s_key_count[SERVO_KEY_COUNT];
+static uint8_t s_key_stable[SERVO_KEY_COUNT];
+
+static void servo_keys_init(void)
 {
-    SERVO_SEQ_WAIT_0 = 0,    /* 已上电停在 90°，等待 1.5s 去 0° */
-    SERVO_SEQ_WAIT_180,      /* 已发 0°，等待 1.5s 去 180° */
-    SERVO_SEQ_WAIT_HOME,     /* 已发 180°，等待 1.5s 回 90° */
-    SERVO_SEQ_DONE           /* 已回 90°，周期完成 */
-} servo_seq_state_t;
+    uint8_t i;
 
-static servo_seq_state_t s_seq_state;
-static uint32_t s_seq_step_ms;
-static uint8_t s_seq_have_last_ms;
+    for (i = 0U; i < SERVO_KEY_COUNT; ++i)
+    {
+        gpio_init(s_key_pins[i], GPI, GPIO_HIGH, GPI_PULL_UP);
+        s_key_raw[i] = 1U;
+        s_key_count[i] = 0U;
+        s_key_stable[i] = 1U;   /* 上电按住须先松开 */
+    }
+}
+
+static float servo_keys_delta(void)
+{
+    float delta = 0.0f;
+    uint8_t i;
+
+    for (i = 0U; i < SERVO_KEY_COUNT; ++i)
+    {
+        uint8_t raw = (uint8_t)(gpio_get_level(s_key_pins[i]) == GPIO_LOW);
+
+        if (raw != s_key_raw[i])
+        {
+            s_key_raw[i] = raw;
+            s_key_count[i] = 0U;
+        }
+        if (s_key_count[i] < SERVO_KEY_STABLE_SAMPLES)
+        {
+            ++s_key_count[i];
+            if ((s_key_count[i] >= SERVO_KEY_STABLE_SAMPLES) && (raw != s_key_stable[i]))
+            {
+                s_key_stable[i] = raw;
+                if (raw != 0U)
+                {
+                    delta += s_key_deltas[i];
+                }
+            }
+        }
+    }
+    return delta;
+}
+
+static float clamp_angle(float deg)
+{
+    if (deg < 0.0f)
+    {
+        return 0.0f;
+    }
+    if (deg > SERVO_ANGLE_RANGE_DEG)
+    {
+        return SERVO_ANGLE_RANGE_DEG;
+    }
+    return deg;
+}
 
 void app_servo_sequence_init(void)
 {
-    servo_init(SERVO_SEQ_HOME_DEG);   /* 上电先到 90° */
-    s_seq_state = SERVO_SEQ_WAIT_0;
-    s_seq_step_ms = 0U;
-    s_seq_have_last_ms = 0U;
+    servo_init(SERVO_SEQ_HOME_DEG);
+    g_servo_cmd_deg = SERVO_SEQ_HOME_DEG;
+    s_applied_deg = SERVO_SEQ_HOME_DEG;
+    servo_keys_init();
 }
 
 void app_servo_sequence_task(uint32_t now_ms)
 {
-    if (s_seq_state == SERVO_SEQ_DONE)
-    {
-        return;
-    }
-    if (s_seq_have_last_ms == 0U)
-    {
-        s_seq_step_ms = now_ms;
-        s_seq_have_last_ms = 1U;
-        return;
-    }
+    float requested = g_servo_cmd_deg;
+    float target = clamp_angle(requested + servo_keys_delta());
 
-    /* 合并节拍时只推进一步；每步先停够 SERVO_SEQ_PAUSE_MS。 */
-    if ((uint32_t)(now_ms - s_seq_step_ms) < SERVO_SEQ_PAUSE_MS)
+    (void)now_ms;
+    if (target != requested)
     {
-        return;
+        g_servo_cmd_deg = target;
     }
-    s_seq_step_ms = now_ms;
-
-    switch (s_seq_state)
+    if (target != s_applied_deg)
     {
-    case SERVO_SEQ_WAIT_0:
-        servo_set_angle(SERVO_SEQ_LOW_DEG);
-        s_seq_state = SERVO_SEQ_WAIT_180;
-        break;
-    case SERVO_SEQ_WAIT_180:
-        servo_set_angle(SERVO_SEQ_HIGH_DEG);
-        s_seq_state = SERVO_SEQ_WAIT_HOME;
-        break;
-    case SERVO_SEQ_WAIT_HOME:
-        servo_set_angle(SERVO_SEQ_HOME_DEG);
-        s_seq_state = SERVO_SEQ_DONE;
-        break;
-    default:
-        s_seq_state = SERVO_SEQ_DONE;
-        break;
+        servo_set_angle(target);
+        s_applied_deg = target;
     }
 }

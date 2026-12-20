@@ -20,10 +20,10 @@
  * 加速度 100 mm/s² 远低于模组额定 600 mm/s²；不丢步后再逐步提高。 */
 #define STEPPER_START_SPEED_MMPS        (2.0f)
 #define STEPPER_JOG_SPEED_MMPS          (10.0f)
-#define STEPPER_ACCEL_MMPS2             (100.0f)
+#define STEPPER_ACCEL_MMPS2             (400.0f)
 
 /* 回原点：快速找开关 → 退出 → 慢速再碰一次定零点 → 停到就绪位置。 */
-#define STEPPER_HOME_FAST_MMPS          (5.0f)
+#define STEPPER_HOME_FAST_MMPS          (25.0f)
 #define STEPPER_HOME_SLOW_MMPS          (2.0f)
 #define STEPPER_HOME_BACKOFF_MM         (2.0f)
 #define STEPPER_HOME_SLOW_SEARCH_MM     (4.0f)   /* 慢速再碰的最大行程 */

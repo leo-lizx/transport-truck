@@ -105,20 +105,19 @@
 #define SUCTION_PUMP_PWM_CHANNEL PWM1_MODULE3_CHA_D0  /* P17.1，泵开关白线 */
 #define SUCTION_VALVE_PWM_CHANNEL PWM1_MODULE3_CHB_D1 /* P18.1，阀开关白线 */
 
-/* BDS300 旋转舵机台架测试：舵机接口 1，PWM4 子模块 2 A。
- * 2026-10-20 对照结论：模式 7（C30、300Hz、官方公式）实测可转，
- * 说明 C30/PWM4 与 300Hz 均正常；此前模式 5 在 C30 不转按“未跑到该构建/
- * 接线未切换”处理，不再作为引脚故障。模式 5 与模式 4 编译期二选一。 */
+/* 转台 FS5323M 继续使用 P16。模式 5 的卸仓 BDS300 单独占用 P7 MOSI，
+ * 与步进 D12、巡线 B16/B17 分针。D14 不再同时接 SPI 无线或并口屏。 */
 #define SERVO_TEST_PWM_CHANNEL   PWM4_MODULE2_CHA_C30 /* P16，C30 信号脚 */
+#define UNLOAD_SERVO_PWM_CHANNEL PWM1_MODULE1_CHA_D14 /* P7.6，MOSI，仅信号 */
 
 /* 升降步进台架测试（RMN28 驱动器 + FSK30 丝杆）：
  *   脉冲 D12（P7 SCK）→ 驱动器 P+，P- 接 GND；
- *   方向 C16（P5 TX） → 驱动器 D+，D- 接 GND；
- *   限位 D4（P21.1）  ← 开关一端，另一端接 P21.3 GND；按下导通 = 低电平。
- * 占用后 P7 SPI 无线模块不可同时使用。 */
-/* MODE9: C16/P5 TX is reserved for DIR; do not attach a UART4 peripheral. */
+ *   方向 B12（P15.4 UART1 TX）→ 驱动器 D+，D- 接 GND（方案 A：释放 P5/UART4 给 OpenART 直插）；
+ *   限位 D4（P21.1）← 开关一端，另一端接 P21.3 GND；按下导通 = 低电平。
+ * 占用后 P7 SPI 无线模块与 P15 UART1 TX 不可同时使用。 */
+/* MODE9: B12/P15.4 is reserved for DIR; do not attach a UART1 TX peripheral. */
 #define STEPPER_PULSE_PIN        D12
-#define STEPPER_DIR_PIN          C16
+#define STEPPER_DIR_PIN          B12
 #define STEPPER_HOME_SWITCH_PIN  D4
 
 /* 八路巡线模块（模式 10）：LPI2C1，接主板 P7（SPI 无线口）的 RST/INT 针。
@@ -144,5 +143,11 @@
  * ============================================================ */
 #define UART_OPENART_TX_PIN     C16     /* MAIN_OPENART1_UART_TX */
 #define UART_OPENART_RX_PIN     C17     /* MAIN_OPENART1_UART_RX */
+
+/* 模式 12～14 单向视觉，P5 (UART4，4P 端子直插)。B12 已留作步进方向。 */
+#define MISSION_VISION_UART      UART_4
+#define MISSION_VISION_UART_TX   UART4_TX_C16
+#define MISSION_VISION_UART_RX   UART4_RX_C17
+#define MISSION_VISION_UART_BAUD (115200U)
 
 #endif /* _PIN_MAP_H_ */

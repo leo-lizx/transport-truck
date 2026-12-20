@@ -8,23 +8,26 @@
  *   duty = PWM_DUTY_MAX / (1000/freq) * (0.5 + angle/90)
  * 即 0.5ms→0°、1.5ms→90°、2.5ms→180°，与舵机 500–2500µs 量程一致，
  * 0–180° 全行程都在额定范围内。
- * 频率恢复 300Hz：这是上一版已验证可动的设置；改为 50Hz 后舵机不动，
- * 先回到 300Hz 隔离“频率 vs 舵机/接线”两个变量。 */
-#define SERVO_PWM_FREQ_HZ           (300U)
+ * 频率采用 50Hz（周期 20ms，FS5323M 标准刷新率）：
+ *   此前 300Hz（周期 3.33ms）下 180°(2.5ms) 占空比高达 75%、低电平仅 0.83ms，
+ *   实机空载模式 6 出现无法到 180° 端点的异常；50Hz 下 2.5ms 占空比仅 12.5%。 */
+#define SERVO_PWM_FREQ_HZ           (50U)
 #define SERVO_ANGLE_RANGE_DEG       (180.0f)
 
-/* 台架扫动范围：沿用官方例程的 75–105°，机构装好后按实际行程调整。 */
-#define SERVO_TEST_START_DEG        (90.0f)
-#define SERVO_TEST_MIN_DEG          (75.0f)
-#define SERVO_TEST_MAX_DEG          (105.0f)
-#define SERVO_TEST_STEP_DEG         (1.0f)
-#define SERVO_TEST_STEP_MS          (50U)
+/* 模式 5 单独驱动 B13 卸仓 BDS300，50 Hz 对应 20 ms 周期。
+ * 中位时两颗偏心螺丝竖直。半径 7 mm，单侧行程 8 mm，半角 asin(4/7)。
+ * 按当前实车安装方向，指令角增大插销，减小抽销。 */
+#define UNLOAD_SERVO_PWM_HZ         (50U)
+#define UNLOAD_SERVO_CENTER_DEG     (90.0f)   /* C12 装舵盘时回中 */
+#define UNLOAD_SERVO_LOCK_DEG       (124.85f) /* 上电和复位直接输出锁仓角 */
+#define UNLOAD_SERVO_OPEN_DEG       (55.15f)
+#define UNLOAD_SERVO_LOCK_STEP_DEG  (1.0f)   /* 慢速插销，便于装仓 */
+#define UNLOAD_SERVO_OPEN_STEP_DEG  (6.0f)   /* 快速抽销 */
+#define UNLOAD_SERVO_STEP_MS        (20U)
 
-/* 模式 6：上电自动执行一个周期 90° → 0° → 180° → 90°，
- * 每次转动后停顿 1.5s；完成后停在 90° 不再动作，重新上电才再跑一次。 */
+/* 模式 6：上电定位后手动标定，K1/K2 粗调，K3/K4 微调。 */
 #define SERVO_SEQ_HOME_DEG          (90.0f)
-#define SERVO_SEQ_LOW_DEG           (0.0f)
-#define SERVO_SEQ_HIGH_DEG          (180.0f)
-#define SERVO_SEQ_PAUSE_MS          (1500U)
+#define SERVO_SEQ_COARSE_STEP_DEG   (10.0f)
+#define SERVO_SEQ_FINE_STEP_DEG     (0.5f)
 
 #endif /* CONFIG_SERVO_H */

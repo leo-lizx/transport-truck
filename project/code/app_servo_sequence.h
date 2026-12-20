@@ -3,11 +3,13 @@
 
 #include <stdint.h>
 
-/* 模式 6：上电自动执行一个周期 90° → 0° → 180° → 90°，
- * 每次转动后停顿 SERVO_SEQ_PAUSE_MS；完成后停在 90°，不再动作。 */
+/* 模式 6：上电到 90° 后保持。K1/K2 粗调 ±10°，K3/K4 微调 ±0.5°。
+ * IAR Live Watch 可直接读写目标角，范围 0–180°。 */
+extern volatile float g_servo_cmd_deg;
+
 void app_servo_sequence_init(void);
 
-/* 主循环每 5ms 调用，now_ms 允许 uint32_t 回绕；完成后直接返回。 */
+/* 主循环每 5ms 调用，按键稳定按下一次只调一步。 */
 void app_servo_sequence_task(uint32_t now_ms);
 
 #endif /* APP_SERVO_SEQUENCE_H */
