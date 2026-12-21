@@ -29,15 +29,15 @@ static void velocity(mission_output_t *out, float vx, float vy, float yaw)
     out->yaw_deg = yaw;
 }
 
-/* 只在回零成功且本拍步进空闲时调用。越界不能静默截短后当作已到位。 */
-static void lift_to(mission_ctrl_t *m, const mission_input_t *in, mission_output_t *out,
-                    float lip_mm, mission_state_t next)
+/* 只生成一次行程指令，不改变任务状态，供边行驶边收放的并行段复用。 */
+static uint8_t lift_move(mission_ctrl_t *m, const mission_input_t *in, mission_output_t *out,
+                         float lip_mm)
 {
     float down = MISSION_DOWN_MM(lip_mm);
     if (down < STEPPER_SOFT_MIN_MM || down > MISSION_STEPPER_MAX_DOWN_MM) {
         out->drive = DRIVE_STOP;
         m->state = MS_FAULT;
-        return;
+        return 0U;
     }
     out->step_delta_mm = down - in->down_mm;
     out->step_speed_mmps = MISSION_STEPPER_SPEED_MMPS;
@@ -45,7 +45,14 @@ static void lift_to(mission_ctrl_t *m, const mission_input_t *in, mission_output
         out->step_speed_mmps = MISSION_COMPETITION_LIFT_MMPS;
         out->step_accel_mmps2 = MISSION_COMPETITION_ACCEL_MMPS2;
     }
-    enter(m, next, in->line.now_ms);
+    return 1U;
+}
+
+/* 只在回零成功且本拍步进空闲时调用。越界不能静默截短后当作已到位。 */
+static void lift_to(mission_ctrl_t *m, const mission_input_t *in, mission_output_t *out,
+                    float lip_mm, mission_state_t next)
+{
+    if (lift_move(m, in, out, lip_mm)) { enter(m, next, in->line.now_ms); }
 }
 
 /* 转臂和第 5 站倒车前都要确认吸盘已离开仓口。 */
@@ -92,17 +99,29 @@ static void start_line(mission_ctrl_t *m, const lf_input_t *in, mission_state_t 
 
 /* 比赛每拍处理红外和制动，空臂转动、预降都不能让底盘断更。
  * 到站后不再调用 line_track_step，放块完成才从 DWELL 续跑下一段。 */
-static void competition_track(mission_ctrl_t *m, const mission_input_t *in, mission_output_t *out)
+static uint8_t competition_follow(mission_ctrl_t *m, const mission_input_t *in,
+                                  mission_output_t *out)
 {
-    uint32_t now = in->line.now_ms;
     out->line = line_track_step(&m->track, &in->line);
     if (m->track.state == LT_STATE_FAULT) {
         out->drive = DRIVE_STOP;
         m->state = MS_FAULT;
-        return;
+        return 0U;
     }
     if (m->track.state == LT_STATE_DWELL || m->track.state == LT_STATE_DONE) {
         out->drive = DRIVE_STOP;
+        return 1U;
+    }
+    if (out->line.type != LF_CMD_NONE) { out->drive = DRIVE_LINE; }
+    return 0U;
+}
+
+static void competition_track(mission_ctrl_t *m, const mission_input_t *in, mission_output_t *out)
+{
+    uint32_t now = in->line.now_ms;
+    uint8_t held = competition_follow(m, in, out);
+    if (m->state == MS_FAULT) { return; }
+    if (held) {
         if (m->station == 5U) {
             enter(m, MS_CROSS_STOP, now);
         } else if (m->state == MS_TRACK_TURN) {
@@ -113,12 +132,34 @@ static void competition_track(mission_ctrl_t *m, const mission_input_t *in, miss
         }
         return;
     }
-    if (out->line.type != LF_CMD_NONE) { out->drive = DRIVE_LINE; }
     if (m->state == MS_TRACK_TURN && now - m->since_ms >= MISSION_SERVO_SETTLE_MS &&
         in->servo_cmd_at_target && !in->busy) {
         if (!check_travel_height(m, in, out, MS_TRACK)) { return; }
         lift_to(m, in, out, MISSION_OBSERVE_LIP_MM, MS_TRACK);
     }
+}
+
+/* 提块后先等胶唇越过已确认净空，再让巡线继续；到站后保持停车直到收放完成。 */
+static void stow_track(mission_ctrl_t *m, const mission_input_t *in, mission_output_t *out)
+{
+    if (m->station == 5U) {
+        out->drive = DRIVE_STOP;
+        return;
+    }
+    if (!m->stow_departed) {
+        if (in->busy || in->home_hit ||
+            fabsf(in->down_mm - MISSION_DOWN_MM(MISSION_STOW_CLEAR_LIP_MM)) >
+                1.0f / STEPPER_STEPS_PER_MM) {
+            out->drive = DRIVE_STOP;
+            return;
+        }
+        m->stow_departed = 1U;
+    }
+    if (m->stow_arrived) {
+        out->drive = DRIVE_STOP;
+        return;
+    }
+    if (competition_follow(m, in, out)) { m->stow_arrived = 1U; }
 }
 
 /* 从落地位置沿步进梯形速度曲线倒推。末段包含减速，直接用巡航速度乘时间会过早放箱。 */
@@ -326,13 +367,13 @@ static void align_competition(mission_ctrl_t *m, const mission_input_t *in, miss
             m->best_error_mm = error;
             m->align_grace_ms = m->align_used_ms + MISSION_VISUAL_GRACE_MS;
         }
-        /* 实测双轴进入 3 mm 才停车。停车后允许 4 mm 内的抖动，预测值只管行驶。 */
+        /* 实测双轴进入 4 mm 即请求制动，避免 3～4 mm 间停在 Approach 反复给速。 */
         if (error > MISSION_ALIGN_TOL_MM) {
             /* 重新起步时，停车前的偏差已不能反映这一拍的运动趋势。 */
             if (m->align_phase != ALIGN_APPROACH) { previous = 0U; }
             m->align_phase = ALIGN_APPROACH;
             m->frames = 0U;
-        } else if (m->align_phase == ALIGN_APPROACH && error <= MISSION_VISUAL_STOP_MM) {
+        } else if (m->align_phase == ALIGN_APPROACH) {
             m->align_phase = ALIGN_BRAKE;
             m->vx_mps = m->vy_mps = 0.0f;
         }
@@ -441,8 +482,9 @@ mission_output_t mission_ctrl_step(mission_ctrl_t *m, const mission_input_t *in)
         m->last_seq = in->seq;
         m->last_frame_ms = in->stamp_ms;
     }
-    /* 空臂预降时持续刷新巡线或末站前移。停车后仍要等步进完成再观察。 */
-    if (in->busy && !(competition && (m->state == MS_TRACK || m->state == MS_FORWARD_FIFTH)) &&
+    /* 空臂预降和行驶中收放时持续刷新巡线或末站前移。停车后仍要等步进完成再观察。 */
+    if (in->busy && !(competition &&
+                      (m->state == MS_TRACK || m->state == MS_FORWARD_FIFTH || m->state == MS_STOW)) &&
         !(m->state == MS_DROP && m->unloading && unload_release_due(in->down_mm))) {
         return out;
     }
@@ -768,7 +810,15 @@ mission_output_t mission_ctrl_step(mission_ctrl_t *m, const mission_input_t *in)
                 const float top_steps = ceilf(STEPPER_SOFT_MIN_MM * STEPPER_STEPS_PER_MM);
                 lip = MISSION_STEPPER_HOME_READY_LIP_MM + STEPPER_READY_MM - top_steps / STEPPER_STEPS_PER_MM;
             }
-            lift_to(m, in, &out, lip, MS_LIFT);
+            if (competition && !m->unloading) {
+                if (!lift_move(m, in, &out, lip)) { break; }
+                m->stow_departed = 0U;
+                m->stow_arrived = 0U;
+                m->stow_phase = STOW_LIFT_TOP;
+                enter(m, MS_STOW, now);
+            } else {
+                lift_to(m, in, &out, lip, MS_LIFT);
+            }
         }
         break;
     case MS_LIFT:
@@ -890,6 +940,92 @@ mission_output_t mission_ctrl_step(mission_ctrl_t *m, const mission_input_t *in)
             finish_station(m, in, &out);
         }
         break;
+    case MS_STOW: {
+        const uint8_t next_station = (uint8_t)(m->station + 1U);
+        stow_track(m, in, &out);
+        if (m->state == MS_FAULT) { break; }
+        if (m->stow_phase != STOW_BIN_SETTLE && m->stow_phase != STOW_RELEASE &&
+            elapsed >= MISSION_STOW_PHASE_TIMEOUT_MS) {
+            out.drive = DRIVE_STOP;
+            m->state = MS_FAULT;
+            break;
+        }
+        switch (m->stow_phase) {
+        case STOW_LIFT_TOP:
+            if (in->busy) { break; }
+            if (!check_travel_height(m, in, &out, MS_STOW)) { break; }
+            out.set_servo = 1U;
+            out.servo_deg = MISSION_SINGLE_BIN_DEG;
+            m->stow_phase = STOW_BIN_TURN;
+            m->since_ms = now;
+            break;
+        case STOW_BIN_TURN:
+            if (!in->servo_cmd_at_target) { break; }
+            m->stow_phase = STOW_BIN_SETTLE;
+            m->since_ms = now;
+            break;
+        case STOW_BIN_SETTLE:
+            if (elapsed < MISSION_STOW_SERVO_SETTLE_MS) { break; }
+            out.air = AIR_RELEASE;
+            m->stow_phase = STOW_RELEASE;
+            m->since_ms = now;
+            break;
+        case STOW_RELEASE:
+            if (elapsed < MISSION_COMPETITION_RELEASE_MS) { break; }
+            out.air = AIR_OFF;
+            ++m->loaded[0];
+            if (m->station == 5U) {
+                finish_station(m, in, &out);
+            } else if (m->station == 4U) {
+                m->station = 5U;
+                m->retry = 0U;
+                if (m->stow_arrived) {
+                    out.drive = DRIVE_STOP;
+                    enter(m, MS_CROSS_STOP, now);
+                } else {
+                    enter(m, MS_TRACK, now);
+                }
+            } else {
+                if (!check_travel_height(m, in, &out, MS_STOW)) { break; }
+                m->station = next_station;
+                m->retry = 0U;
+                out.set_servo = 1U;
+                out.servo_deg = side_pick_deg(s_sides[m->station - 1U]);
+                m->stow_phase = STOW_NEXT_TURN;
+                m->since_ms = now;
+            }
+            break;
+        case STOW_NEXT_TURN:
+            if (!in->servo_cmd_at_target) { break; }
+            m->stow_phase = STOW_NEXT_SETTLE;
+            m->since_ms = now;
+            break;
+        case STOW_NEXT_SETTLE:
+            if (elapsed < MISSION_STOW_SERVO_SETTLE_MS || in->busy) { break; }
+            if (!check_travel_height(m, in, &out, MS_STOW)) { break; }
+            if (!lift_move(m, in, &out, MISSION_OBSERVE_LIP_MM)) { break; }
+            m->stow_phase = STOW_NEXT_LOWER;
+            m->since_ms = now;
+            break;
+        case STOW_NEXT_LOWER:
+            if (in->busy) { break; }
+            if (in->home_hit ||
+                fabsf(in->down_mm - MISSION_DOWN_MM(MISSION_OBSERVE_LIP_MM)) >
+                    1.0f / STEPPER_STEPS_PER_MM) {
+                out.drive = DRIVE_STOP;
+                m->state = MS_FAULT;
+                break;
+            }
+            if (m->stow_arrived) {
+                out.drive = DRIVE_STOP;
+                enter(m, MS_LOWER_OBSERVE, now);
+            } else {
+                enter(m, MS_TRACK, now);
+            }
+            break;
+        }
+        break;
+    }
     case MS_TURN_BRIDGE:
         if (elapsed >= MISSION_SERVO_SETTLE_MS && (!competition || in->servo_cmd_at_target)) {
             out.air = AIR_PUMP;

@@ -144,22 +144,27 @@ void mission_log_update(const mission_ctrl_t *m, const mission_input_t *in,
     volatile mission_log_station_t *s;
     if (g_mission_log.status != MLOG_ACTIVE || !m->station || m->station > LINE_STOP_COUNT) { return; }
     s = &g_mission_log.stations[m->station - 1U];
-    if (t->before == MS_TRACK || t->before == MS_TRACK_TURN) {
+    if (t->before == MS_TRACK || t->before == MS_TRACK_TURN || t->before == MS_STOW) {
+        /* 边行驶边收放时车仍在上一站号，循迹事件属于正在接近的下一站。 */
+        volatile mission_log_station_t *ts = s;
+        if (t->before == MS_STOW && m->stow_departed && m->station < LINE_STOP_COUNT) {
+            ts = &g_mission_log.stations[m->station];
+        }
         if (m->station == 1U && t->before == MS_TRACK && m->track.state != LT_STATE_WARMUP) {
             log_bend(m, in, &out->line, t);
         }
         if (m->track.cross_done != g_mission_log.cross_done) {
-            s->cross_in = pose(in, t);
-            s->anchor = fixed_pose(in, t, &out->line);
-            s->events |= MLOG_ANCHOR;
+            ts->cross_in = pose(in, t);
+            ts->anchor = fixed_pose(in, t, &out->line);
+            ts->events |= MLOG_ANCHOR;
         }
         if (m->track.cross_missed != g_mission_log.cross_missed) {
-            s->cross_in = pose(in, t);
-            s->events |= MLOG_MISSED;
+            ts->cross_in = pose(in, t);
+            ts->events |= MLOG_MISSED;
         }
         if (out->line.type == LF_CMD_MOVE_TO) {
-            s->brake = fixed_pose(in, t, &out->line);
-            s->events |= MLOG_BRAKE;
+            ts->brake = fixed_pose(in, t, &out->line);
+            ts->events |= MLOG_BRAKE;
         }
     }
     if (t->before == MS_CROSS_STOP && out->drive == DRIVE_TURN_BY) {

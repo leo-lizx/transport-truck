@@ -46,6 +46,7 @@ static struct {
     float target_x, target_y, peak;
     uint8_t fail_read, miss_cross;
     uint8_t hit, pump, valve, ready, arrived, start_pressed, key_ready, switch_stuck;
+    uint8_t allow_suction_travel;
 } sim;
 
 static void uart_init(int id, uint32_t baud, int tx, int rx)
@@ -75,7 +76,8 @@ static void chassis_ctrl_set_body_velocity(float x, float y, float yaw)
     sim.arrived = 0U;
     sim.peak = fmaxf(sim.peak, sqrtf(x*x + y*y));
     if (sim.busy) {
-        CHECK(sim.ready && !sim.pump && !sim.valve && sim.dir == 1);
+        CHECK(sim.ready && sim.dir == 1);
+        CHECK(sim.allow_suction_travel || (!sim.pump && !sim.valve));
         ++sim.overlap;
     }
     sim.vx = x * cosf(a) + y * sinf(a);
@@ -97,7 +99,8 @@ static void chassis_ctrl_set_pose(float x, float y, float yaw)
 }
 static void chassis_ctrl_move_to_m_direct_yaw(float x, float y, float yaw)
 {
-    CHECK(!sim.braking && !sim.pump && !sim.valve);
+    CHECK(!sim.braking);
+    CHECK(sim.allow_suction_travel || (!sim.pump && !sim.valve));
     NEAR(yaw, 0.0f);
     sim.vx = sim.vy = 0.0f;
     sim.arrived = 0U;
@@ -381,7 +384,7 @@ static void trip(mission_mode_t mode, int scenario)
     unsigned pump_ms = 0, release_ms = 0, press_ms = 0, bin_ms = 0;
     unsigned retreat_ms = 0U, bridge_ms = 0U, top_ms = 0U, landed_ms = 0U;
     unsigned turn_ms = 0U, at_angle_ms = 0U, bin_at_target_ms = 0U;
-    unsigned start_ms = 0U, overlap_turns = 0U, line_ticks = 0U;
+    unsigned start_ms = 0U, overlap_turns = 0U, line_ticks = 0U, moving_releases = 0U;
     const float drop_cfg[] = MISSION_DROP_LIPS_MM;
     const float lip[] = {drop_cfg[0], drop_cfg[0], drop_cfg[1], drop_cfg[1], drop_cfg[2]};
     const float pick[] = {
@@ -403,6 +406,7 @@ static void trip(mission_mode_t mode, int scenario)
     ++cases;
     memset(&sim, 0, sizeof(sim));
     app_mission_init(mode);
+    sim.allow_suction_travel = (uint8_t)competition;
     if (scenario == MISS_CROSS2) { sim.miss_cross = 2U; }
     if (scenario == MISS_CROSS5) { sim.miss_cross = 5U; }
     if (scenario == SLOW_BRAKE) { sim.brake_ticks = 280U; }
@@ -414,6 +418,7 @@ static void trip(mission_mode_t mode, int scenario)
                     ((mode == MISSION_LINK_TEST) ? MISSION_LINK_TEST_STATIONS : 1U);
     for (i = 1U; i <= 100000U; ++i) {
         mission_state_t before = s_mission.state;
+        mission_stow_phase_t before_stow = s_mission.stow_phase;
         unsigned now = i * 5U;
         app_link_tick(5U);
         if (direct) {
@@ -421,9 +426,17 @@ static void trip(mission_mode_t mode, int scenario)
             sim.start_pressed = (uint8_t)(now < 2400U || (now >= 2450U && now < 2460U) || now >= 2600U);
         }
         advance_stepper();
+        if (competition && (before == MS_TRACK || before == MS_TRACK_TURN || before == MS_STOW)) {
+            ++line_ticks;
+        }
+        if (competition && before == MS_STOW) {
+            if (!s_mission.stow_departed) { CHECK(!sim.vx && !sim.vy); }
+            if (s_mission.station == 5U) {
+                CHECK(!s_mission.stow_departed && !sim.vx && !sim.vy);
+            }
+        }
         if (competition && (before == MS_TRACK || before == MS_TRACK_TURN)) {
             unsigned s = s_mission.station;
-            ++line_ticks;
             CHECK(!sim.pump && !sim.valve);
             if (before == MS_TRACK_TURN) {
                 CHECK(s >= 2U && s <= 4U && !sim.busy);
@@ -439,6 +452,15 @@ static void trip(mission_mode_t mode, int scenario)
                 CHECK(!sim.busy);
                 NEAR(sim.lips[sim.nlip-1U], 185.0f);
             }
+        }
+        if (competition && before == MS_STOW && before_stow == STOW_BIN_TURN &&
+            sim.servo == MISSION_SINGLE_BIN_DEG && !bin_at_target_ms) {
+            bin_at_target_ms = now;
+        }
+        if (competition && before == MS_STOW &&
+            (before_stow == STOW_BIN_TURN || before_stow == STOW_NEXT_TURN) &&
+            sim.vy > 0.0f && sim.servo != s_servo_tgt_deg) {
+            ++overlap_turns;
         }
         if (before == MS_RELEASE && !s_mission.unloading && (competition || s_mission.station == 5U)) {
             CHECK(!sim.vx && !sim.vy && !sim.busy && !sim.pump && sim.valve);
@@ -477,8 +499,9 @@ static void trip(mission_mode_t mode, int scenario)
         if (sim.rotating && --sim.rotating == 0U) { sim.arrived = 1U; }
         if (sim.braking) {
             float y = cross_y[sim.moves - 1U] + (sim.moves == 5U ? 0.0f : 0.075f);
-            CHECK(!sim.arrived && (before == MS_TRACK || before == MS_TRACK_TURN));
-            CHECK(sim.moves == s_mission.station);
+            CHECK(!sim.arrived && (before == MS_TRACK || before == MS_TRACK_TURN ||
+                                    before == MS_STOW));
+            CHECK(sim.moves == s_mission.track.station);
             CHECK(fabsf(sim.target_y + LINE_BAR_AHEAD_M - y) < 0.0001f);
             CHECK(fabsf(sim.target_x - line_path_x(y)) < 0.0001f);
             if (--sim.braking == 0U) {
@@ -525,10 +548,30 @@ static void trip(mission_mode_t mode, int scenario)
         app_mission_task();
         if (competition) {
             CHECK(!s_mission.unloading && s_mission.state != MS_RETREAT);
+            if (s_mission.state == MS_STOW && before == MS_HOLD) {
+                CHECK(now - press_ms == 250U && sim.pump && !sim.valve);
+                NEAR(sim.lips[sim.nlip-1U], 185.0f);
+            }
+            if (before == MS_STOW && before_stow == STOW_BIN_SETTLE &&
+                s_mission.stow_phase == STOW_RELEASE) {
+                CHECK(bin_at_target_ms && now - bin_at_target_ms == 100U);
+                CHECK(!sim.pump && sim.valve && !sim.busy);
+                NEAR(sim.servo, MISSION_SINGLE_BIN_DEG);
+                NEAR(sim.lips[sim.nlip-1U], 185.0f);
+                if (sim.vx != 0.0f || sim.vy != 0.0f) { ++moving_releases; }
+                bin_at_target_ms = 0U;
+                release_ms = now;
+            }
+            if (before == MS_STOW && before_stow == STOW_RELEASE &&
+                (s_mission.state != MS_STOW || s_mission.stow_phase != STOW_RELEASE)) {
+                CHECK(release_ms && now - release_ms == MISSION_COMPETITION_RELEASE_MS);
+                CHECK(!sim.pump && !sim.valve);
+                release_ms = 0U;
+            }
             if (s_mission.state == MS_BIN_PARK && before != MS_BIN_PARK) {
                 CHECK(!sim.busy && !sim.pump && !sim.valve && !sim.vx && !sim.vy);
                 int nominal = (missed_station == 5U || scenario == EMPTY_VIEW);
-                CHECK(before == (nominal ? MS_SKIP : MS_RELEASE));
+                CHECK(before == (nominal ? MS_SKIP : MS_STOW));
                 dock_x = (nominal ? 0.0f : sim.pose.x_m) - 0.0675f;
                 dock_y = (nominal ? 2.3006f : sim.pose.y_m) + 0.0244f;
             }
@@ -559,9 +602,6 @@ static void trip(mission_mode_t mode, int scenario)
                 if (!bin_at_target_ms && sim.servo == bin[s_mission.station - 1U]) {
                     bin_at_target_ms = now;
                 }
-            }
-            if (before == MS_RELEASE && !s_mission.unloading && s_mission.state != before) {
-                CHECK(now - release_ms == 500U && !sim.valve && !sim.pump);
             }
         }
         if (s_mission.state == MS_TURN_UNLOAD && !at_angle_ms && sim.servo == MISSION_SERVO_UNLOAD_DEG) {
@@ -889,6 +929,8 @@ static void trip(mission_mode_t mode, int scenario)
         }
 #endif
         CHECK(sim.moves == 5U && sim.fixes == (sim.miss_cross ? 5U : 6U));
+        CHECK(sim.overlap > 0U);
+        if (scenario == NORMAL) { CHECK(moving_releases == 4U); }
         CHECK(g_mission_debug.cross_done == (sim.miss_cross ? 4U : 5U));
         CHECK(g_mission_debug.cross_missed == (sim.miss_cross ? 1U : 0U) && !g_mission_debug.line_fault);
         CHECK(start_ms && g_mission_debug.run_ms > g_mission_debug.drive_ms && overlap_turns);
@@ -1265,6 +1307,181 @@ static void test_competition_overlap(void)
         out = tick(MISSION_COMPETITION_RELEASE_MS, 0);
         CHECK(m.state == MS_FAULT && out.drive == DRIVE_STOP && !out.set_servo);
     }
+}
+
+static void test_competition_stow(void)
+{
+    mission_output_t out;
+    unsigned k;
+    const float y = cross_y[0] + LINE_TRACK_PICK_ADVANCE_M - LINE_BAR_AHEAD_M;
+
+    /* 吸稳后动作：转到高位收放段，仅发出提块指令，不改变吸放状态。 */
+    ++cases;
+    memset(&in, 0, sizeof(in));
+    mission_ctrl_init(&m, MISSION_COMPETITION);
+    m.station = m.track.station = 1U;
+    m.state = MS_HOLD;
+    in.line.now_ms = 1000U + MISSION_VACUUM_HOLD_MS;
+    m.since_ms = 1000U;
+    in.down_mm = 155.0f;
+    out = tick(0, 0);
+    CHECK(m.state == MS_STOW && m.stow_phase == STOW_LIFT_TOP);
+    CHECK(!m.stow_departed && !m.stow_arrived && !out.set_servo);
+    CHECK(out.drive == DRIVE_KEEP && out.air == AIR_KEEP);
+    NEAR(out.step_delta_mm, MISSION_DOWN_MM(185.0f) - 155.0f);
+    NEAR(out.step_speed_mmps, MISSION_COMPETITION_LIFT_MMPS);
+    NEAR(out.step_accel_mmps2, MISSION_COMPETITION_ACCEL_MMPS2);
+
+    /* 提块未完成时，即使收到巡线输入也不能提前发车。 */
+    in.busy = 1U;
+    in.down_mm = MISSION_DOWN_MM(185.0f);
+    in.line.sensor_ok = 1U;
+    in.line.raw_state = 0xE7U;
+    in.line.pose_x_m = line_path_x(cross_y[0] + LINE_TRACK_PICK_ADVANCE_M);
+    in.line.pose_y_m = y;
+    out = tick(5, 0);
+    CHECK(m.state == MS_STOW && !m.stow_departed);
+    CHECK(out.drive == DRIVE_STOP && out.line.type == LF_CMD_NONE);
+
+    /* 到高位但已越过一步容差或限位触发：停车报故障，不发吸放和转臂。 */
+    ++cases;
+    memset(&in, 0, sizeof(in));
+    mission_ctrl_init(&m, MISSION_COMPETITION);
+    m.station = m.track.station = 1U;
+    m.state = MS_STOW;
+    m.stow_phase = STOW_LIFT_TOP;
+    in.line.now_ms = 2000U;
+    m.since_ms = in.line.now_ms;
+    in.down_mm = STEPPER_READY_MM + 1.02f;
+    in.line.sensor_ok = 1U;
+    in.line.raw_state = 0xE7U;
+    out = tick(5, 0);
+    CHECK(out.drive == DRIVE_STOP && !out.step_delta_mm && !out.set_servo && !out.air);
+    CHECK(m.state == MS_FAULT && !m.stow_departed);
+
+    /* 离站后巡线持续到站：转仓、泄气、转到下一吸点并预降都在 MS_STOW 内推进。 */
+    ++cases;
+    memset(&in, 0, sizeof(in));
+    mission_ctrl_init(&m, MISSION_COMPETITION);
+    m.station = m.track.station = 1U;
+    m.state = MS_STOW;
+    m.stow_phase = STOW_BIN_TURN;
+    m.since_ms = in.line.now_ms = 3000U;
+    m.track.state = LT_STATE_DWELL;
+    m.track.competition = 1U;
+    m.track.state_start_ms = in.line.now_ms;
+    m.track.last_ms = in.line.now_ms;
+    in.line.sensor_ok = 1U;
+    in.line.raw_state = 0xE7U;
+    in.line.pose_x_m = line_path_x(cross_y[0] + LINE_TRACK_PICK_ADVANCE_M);
+    in.line.pose_y_m = y;
+    in.down_mm = STEPPER_READY_MM + 0.005f;
+    in.stopped = 1U;
+    out = tick(5, 0);
+    CHECK(m.stow_departed && !m.stow_arrived && m.state == MS_STOW);
+    CHECK(out.drive == DRIVE_LINE && out.line.type == LF_CMD_VELOCITY);
+
+    in.servo_cmd_at_target = 1U;
+    out = tick(5, 0);
+    CHECK(m.stow_phase == STOW_BIN_SETTLE && out.drive == DRIVE_LINE);
+    out = tick(MISSION_STOW_SERVO_SETTLE_MS, 0);
+    CHECK(m.stow_phase == STOW_RELEASE && out.air == AIR_RELEASE && out.drive == DRIVE_LINE);
+    out = tick(MISSION_COMPETITION_RELEASE_MS, 0);
+    CHECK(out.air == AIR_OFF && out.drive == DRIVE_LINE);
+    CHECK(m.station == 2U && m.loaded[0] == 1U && m.stow_phase == STOW_NEXT_TURN);
+    CHECK(out.set_servo);
+    NEAR(out.servo_deg, MISSION_LEFT_TEST_PICK_DEG);
+    out = tick(5, 0);
+    CHECK(m.stow_phase == STOW_NEXT_SETTLE && out.drive == DRIVE_LINE);
+    out = tick(MISSION_STOW_SERVO_SETTLE_MS, 0);
+    CHECK(m.stow_phase == STOW_NEXT_LOWER && !out.set_servo);
+    NEAR(out.step_delta_mm, MISSION_DOWN_MM(130.0f) - (STEPPER_READY_MM + 0.005f));
+    CHECK(out.drive == DRIVE_LINE);
+    in.busy = 1U;
+    in.down_mm = STEPPER_READY_MM;
+    out = tick(5, 0);
+    CHECK(m.stow_phase == STOW_NEXT_LOWER && out.drive == DRIVE_LINE && !out.step_delta_mm);
+    in.busy = 0U;
+    in.down_mm = MISSION_DOWN_MM(130.0f);
+    out = tick(5, 0);
+    CHECK(m.state == MS_TRACK && out.drive == DRIVE_LINE);
+
+    /* 到站后的收尾阶段保持停车，不再调用巡线覆盖底盘。 */
+    ++cases;
+    m.state = MS_STOW;
+    m.stow_phase = STOW_NEXT_LOWER;
+    m.stow_arrived = 1U;
+    m.since_ms = in.line.now_ms;
+    in.busy = 0U;
+    in.down_mm = MISSION_DOWN_MM(130.0f);
+    out = tick(5, 0);
+    CHECK(out.drive == DRIVE_STOP && out.line.type == LF_CMD_NONE);
+    CHECK(m.state == MS_LOWER_OBSERVE);
+
+    /* 收放途中连续读线失败：立即停车并报故障，不推进卸块站号。 */
+    ++cases;
+    memset(&in, 0, sizeof(in));
+    mission_ctrl_init(&m, MISSION_COMPETITION);
+    m.station = m.track.station = 1U;
+    m.state = MS_STOW;
+    m.stow_phase = STOW_RELEASE;
+    m.stow_departed = 1U;
+    in.line.now_ms = 4000U;
+    m.since_ms = in.line.now_ms;
+    m.track.state = LT_STATE_RUN;
+    m.track.competition = 1U;
+    m.track.state_start_ms = in.line.now_ms;
+    m.track.last_ms = in.line.now_ms;
+    in.line.sensor_ok = 0U;
+    in.down_mm = STEPPER_READY_MM;
+    for (k = 0U; k < LINE_IIC_FAIL_MAX; ++k) {
+        out = tick(5, 0);
+    }
+    CHECK(m.state == MS_FAULT && out.drive == DRIVE_STOP);
+    CHECK(m.station == 1U && m.loaded[0] == 0U);
+    CHECK(!out.set_servo && out.step_delta_mm == 0.0f && out.air == AIR_KEEP);
+    out = tick(5000, 0);
+    CHECK(m.state == MS_FAULT && !out.set_servo && out.step_delta_mm == 0.0f);
+
+    /* 非放气段超时停车；放气及到达前稳角段不受 4 s 阶段超时误伤。 */
+    ++cases;
+    memset(&in, 0, sizeof(in));
+    mission_ctrl_init(&m, MISSION_COMPETITION);
+    m.state = MS_STOW;
+    m.stow_phase = STOW_BIN_TURN;
+    m.stow_departed = m.stow_arrived = 1U;
+    in.line.now_ms = 5000U;
+    m.since_ms = in.line.now_ms;
+    in.down_mm = STEPPER_READY_MM;
+    out = tick(MISSION_STOW_PHASE_TIMEOUT_MS, 0);
+    CHECK(m.state == MS_FAULT && out.drive == DRIVE_STOP && out.air == AIR_KEEP);
+
+    ++cases;
+    memset(&in, 0, sizeof(in));
+    mission_ctrl_init(&m, MISSION_COMPETITION);
+    m.state = MS_STOW;
+    m.stow_phase = STOW_BIN_SETTLE;
+    m.stow_departed = m.stow_arrived = 1U;
+    in.line.now_ms = 5000U;
+    m.since_ms = in.line.now_ms;
+    in.down_mm = STEPPER_READY_MM;
+    out = tick(MISSION_STOW_PHASE_TIMEOUT_MS + 2500U, 0);
+    CHECK(m.state == MS_STOW && m.stow_phase == STOW_RELEASE && out.air == AIR_RELEASE);
+
+    ++cases;
+    memset(&in, 0, sizeof(in));
+    mission_ctrl_init(&m, MISSION_COMPETITION);
+    m.station = m.track.station = 1U;
+    m.state = MS_STOW;
+    m.stow_phase = STOW_RELEASE;
+    m.stow_departed = m.stow_arrived = 1U;
+    in.line.now_ms = 5000U;
+    m.since_ms = in.line.now_ms;
+    in.down_mm = STEPPER_READY_MM;
+    out = tick(MISSION_STOW_PHASE_TIMEOUT_MS + 2500U, 0);
+    CHECK(m.state == MS_STOW && m.stow_phase == STOW_NEXT_TURN);
+    CHECK(m.station == 2U && m.loaded[0] == 1U);
+    CHECK(out.air == AIR_OFF && out.set_servo);
 }
 
 static void test_bin_interlocks(void)
@@ -1734,30 +1951,23 @@ static void test_competition_pick_window(void)
     first_station_error(6.0f, 0.0f);
     NEAR(tick(0U, 1).vx_mps, 0.06f);
 
-    /* 静止时读数由 6 变成 4，不能靠外推误判已经到位。 */
+    /* 静止时读数由 6 变成 4：3～4 mm 之间也必须立即制动，不能继续给速或卡死。 */
     first_station_error(4.0f, 0.0f);
-    NEAR(tick(40U, 1).vx_mps, 0.045f);
-    CHECK(tick(35U, 0).vx_mps > 0.045f);
-    in.stopped = 0U;
-    mission_output_t out = tick(5U, 0);
-    CHECK(out.drive == DRIVE_VELOCITY && !out.vx_mps && !out.vy_mps);
-    in.stopped = 1U;
-    CHECK(!tick(20U, 0).vx_mps && !m.frames);
-    CHECK(tick(20U, 0).drive == DRIVE_STOP);
-    CHECK(tick(5U, 1).vx_mps > 0.0f && !m.frames);
-    in.stopped = 0U;
-    CHECK(tick(30U, 0).vx_mps > 0.0f);
-    CHECK(!tick(5U, 0).vx_mps);
-    CHECK(tick(5U, 1).vx_mps > 0.0f);
+    mission_output_t out = tick(40U, 1);
+    CHECK(out.drive == DRIVE_STOP && !out.vx_mps && !out.vy_mps);
+    CHECK(!tick(35U, 0).vx_mps);
+    first_station_error(3.6f, 0.0f);
+    CHECK(tick(5U, 1).drive == DRIVE_STOP && m.frames == 1U);
+    CHECK(tick(40U, 1).air == AIR_PUMP && m.state == MS_PUMP);
 
     /* 停车后的早帧即使延迟到第 45 ms 才被读取，也不能算作稳态帧。 */
     align_at(UINT32_MAX - 20U);
     first_station_error(3.6f, 0.0f);
-    CHECK(tick(0U, 1).drive == DRIVE_VELOCITY);
+    CHECK(tick(0U, 1).drive == DRIVE_STOP);
     first_station_error(2.8f, 0.0f);
     CHECK(tick(10U, 1).drive == DRIVE_STOP && !m.frames);
     ++in.seq;
-    in.stamp_ms = in.line.now_ms + 35U;
+    in.stamp_ms = in.line.now_ms;
     CHECK(tick(45U, 0).air == AIR_KEEP && !m.frames);
     first_station_error(2.0f, 0.0f);
     CHECK(tick(15U, 1).air == AIR_KEEP && m.frames == 1U);
@@ -1780,10 +1990,10 @@ static void test_competition_pick_window(void)
     in.found = 0U;
     CHECK(tick(40U, 1).drive == DRIVE_STOP && !m.frames);
     in.found = 1U;
-    first_station_error(0.0f, -3.6f);
+    first_station_error(0.0f, -4.2f);
     CHECK(tick(40U, 1).vy_mps < 0.0f && !m.frames);
     first_station_error(0.0f, -2.8f);
-    CHECK(tick(40U, 1).air == AIR_KEEP && !m.frames);
+    CHECK(tick(40U, 1).drive == DRIVE_STOP && !out.vx_mps && !m.frames);
     CHECK(tick(40U, 1).air == AIR_KEEP && m.frames == 1U);
     CHECK(tick(40U, 1).air == AIR_PUMP && m.state == MS_PUMP);
 }
@@ -2068,6 +2278,7 @@ int main(void)
     test_competition_parking();
     test_competition_fifth_move();
     test_competition_overlap();
+    test_competition_stow();
     test_link();
     test_bin_interlocks();
     test_fifth_retreat();

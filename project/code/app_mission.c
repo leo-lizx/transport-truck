@@ -139,7 +139,8 @@ void app_mission_task(void)
         app_servo_test_task(app_link_get_ms());
         return;
     }
-    if (s_mission.state == MS_TRACK || s_mission.state == MS_TRACK_TURN || s_mission.state == MS_ADVANCE) {
+    if (s_mission.state == MS_TRACK || s_mission.state == MS_TRACK_TURN ||
+        s_mission.state == MS_ADVANCE || s_mission.state == MS_STOW) {
         in.line.sensor_ok = line_ir8_read(&in.line.raw_state);
     }
     if (s_mission.state == MS_WAIT_KEY_UP || s_mission.state == MS_WAIT_START) {
@@ -165,7 +166,8 @@ void app_mission_task(void)
            (s_mission.state >= MS_BIN_PARK && s_mission.state <= MS_BIN_EXIT) ||
            s_mission.state == MS_TRACK_TURN || s_mission.state == MS_TURN_PICK ||
            s_mission.state == MS_CROSS_STOP || s_mission.state == MS_TURN_FIFTH ||
-           s_mission.state == MS_LOWER_OBSERVE || s_mission.state == MS_SKIP)))) {
+           s_mission.state == MS_LOWER_OBSERVE || s_mission.state == MS_SKIP ||
+           s_mission.state == MS_STOW)))) {
         in.home_hit |= (uint8_t)(gpio_get_level(STEPPER_HOME_SWITCH_PIN) == GPIO_LOW);
     }
     in.down_mm = (float)stepper_get_position() / STEPPER_STEPS_PER_MM;

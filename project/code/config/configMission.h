@@ -74,6 +74,10 @@
 #define MISSION_RELEASE_MS                  (350U)   /* 分层放料及左右单站试抓 */
 #define MISSION_COMPETITION_RELEASE_MS      (500U)   /* 模式 14 五站放块，原地停泵开阀，等物块脱吸落仓 */
 #define MISSION_STATION5_RELEASE_MS         (700U)   /* 模式 15 第 5 站放块后原地泄气 */
+/* 巡线行驶期间可完成转仓、泄气和下一站转臂。离站净空未经实车确认前沿用已验证的 185 mm。 */
+#define MISSION_STOW_CLEAR_LIP_MM           MISSION_TRAVEL_LIP_MM
+#define MISSION_STOW_SERVO_SETTLE_MS        (100U)
+#define MISSION_STOW_PHASE_TIMEOUT_MS       (4000U)
 /* 整箱开阀后约 500 ms 才脱吸。提前量从下降到位时刻倒推，开阀总时长含下降段。 */
 #define MISSION_UNLOAD_RELEASE_LEAD_MS      (450U)   /* 设为 0 则到位后再泄气 */
 #define MISSION_UNLOAD_RELEASE_MS           (550U)
