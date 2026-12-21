@@ -22,7 +22,7 @@ from machine import UART
 # ========================= 1. 运行开关与标定参数 =========================
 RUN_MODE = "RUN"            # RUN 持续发帧，CALIB 只统计已检出目标的质心和 LAB 均值
 ENABLE_UART = True          # RUN 模式下通过 UART12 发送 0x12 二进制帧
-DEBUG_PRINT = True          # IDE 调试时置 True 输出 ASCII CSV; 比赛置 False 保帧率
+DEBUG_PRINT = False         # 比赛关闭 ASCII CSV 输出保帧率；IDE 校准时临时置 True
 
 UART_ID = 12
 UART_BAUD = 115200
