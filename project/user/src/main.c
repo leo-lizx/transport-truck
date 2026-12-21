@@ -75,6 +75,17 @@
  * RIGHT_DROP_TEST。 */
 #define MAIN_RUN_MODE                 (MAIN_RUN_MODE_COMPETITION)
 
+#if (MAIN_RUN_MODE < MAIN_RUN_MODE_YAW_HOLD) || (MAIN_RUN_MODE > MAIN_RUN_MODE_RIGHT_DROP_TEST)
+#error "MAIN_RUN_MODE must select a mode from 1 to 15"
+#endif
+
+/* 入口直接把编号传给 app_mission_init，编译时核对两处定义。 */
+typedef char check_mission_mode_ids[
+    (MAIN_RUN_MODE_VISION_PICK_TEST  == MISSION_PICK_TEST &&
+     MAIN_RUN_MODE_STATION_LINK_TEST == MISSION_LINK_TEST &&
+     MAIN_RUN_MODE_COMPETITION       == MISSION_COMPETITION &&
+     MAIN_RUN_MODE_RIGHT_DROP_TEST   == MISSION_RIGHT_DROP_TEST) ? 1 : -1];
+
 #define MAIN_MODE_IS_MISSION ((MAIN_RUN_MODE == MAIN_RUN_MODE_VISION_PICK_TEST) || \
                               (MAIN_RUN_MODE == MAIN_RUN_MODE_STATION_LINK_TEST) || \
                               (MAIN_RUN_MODE == MAIN_RUN_MODE_COMPETITION) || \
@@ -231,7 +242,7 @@ static void main_strafe_task(uint32 now_ms)
 /*
  * 把 main 内 KP/KI/KD 写进 chassis_tune_params, 仅覆盖被调试的那一个轮子,
  * 其余轮子的 PID 维持编译期初始化值不动. 在 chassis_ctrl_init 之后调用.
- */6
+ */
 static void main_apply_debug_wheel_pid(void)
 {
     chassis_tune_params_t tune_params;
