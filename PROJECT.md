@@ -1,6 +1,6 @@
 # transport-truck — RT1064 运输车主控基础工程
 
-> 保留底盘控制基础；运输业务和新菜单后续构建
+> 当前入口为模式 14。RT1064 配合 OpenART Plus，五站取块放入 B13 单仓，终点由 BDS300 抽销卸仓。
 >
 > 本文档面向工具链和 AI 编码助手，提供可执行参考信息。
 > 模块列表和目录结构见 [README.md](README.md)。
@@ -21,8 +21,8 @@
 | 升降步进测试 | 模式 9：RMN28 驱动器 + FSK30 丝杆（导程 12 mm，1/8 细分）；D12 脉冲、B12 方向（P15.4）、D4 限位（按下导通），GPT1 中断产生脉冲；上电回原点后 K1/K2 点动 10 mm、K3 回原点、K4 软件停脉冲（不切电）；见 [接线与测试](docs/升降步进模式9接线与测试.md) |
 | 舵机手动标定 | 模式 6 上电到 90° 后保持。C15/C14 分别加减 10°，C13/C12 分别加减 0.5°，长按只调一步。IAR Live Watch 可读写 `g_servo_cmd_deg`，指令角范围 0–180°。 |
 | 视觉串口 | 模式 12–15 用 P5 的 LPUART4（C16/C17）接收 OpenART 数据。B12 已作步进方向，不可同时启用 UART1 TX。 |
-| 完整比赛 | 模式 14 默认从蓝色起点自动出发。回零后先转至右侧 30.5° 并降至 130 mm，再执行五站巡线取装和整箱卸货。无需按 C15。用 Live Watch 查看 `g_mission_debug.run_ms`、`cross_missed`、`skipped` 和 `fault`。 |
-| 单站试抓与整箱卸货 | 模式 15 预热后短按 C15 启动。按 `MISSION_DROP_TEST_MODE` 摆车，`MISSION_DROP_UNLOAD` 在第 5 站取块并卸箱，`MISSION_DROP_RIGHT` 在第 1 站右侧试抓。用 Live Watch 看 `g_mission_debug`，详见[运行模式说明](docs/运行模式说明.md)。 |
+| 完整比赛 | 默认模式 14。蓝色起点摆车，上电锁仓，回零后转至右侧 30.5°，降至 130 mm。收到连续 3 帧有效相机数据后自动发车。五站统一在 85° 放块，末站车身右转取块，继续右转至 −90°，对框抽销、直退 100 mm。`MS_DONE` 后才可按 C15 插销或抽销、C12 回中。见[运行模式说明](docs/运行模式说明.md) |
+| 右侧单站试抓 | 模式 15 默认 `MISSION_DROP_RIGHT`。第 1 站摆车，预热后按 C15，右取 30.5°，高位转至单仓 85° 放块。此模式不驱动 BDS300。`MISSION_DROP_UNLOAD` 是双仓提箱试验，勿用于 B13 |
 | 调试串口 | 115200bps 8N1, VOFA+ FireWater 协议 |
 
 ## 编译
@@ -40,7 +40,7 @@ Project → Rebuild All  (或 Ctrl+F7 单文件编译)
 ```
 
 - 备选工具链: MDK/Keil (`project/mdk/rt1064.uvprojx`)
-- 本轮模式 1／2／3／4 已通过 IAR 编译链接；2026-10-19 补齐 MDK `code` 组底盘源文件登记，MDK 5.43 完整构建通过（0 error，2 条 SDK 浮点告警）。
+- 2026-10-19 的 IAR 和 MDK 构建记录对应早期模式 1–4。当前单仓任务需按所选模式重新构建。
 - C 标准: C11, 编译选项 `--c99`
 - 编码: UTF-8 no BOM, 4 空格缩进
 
@@ -60,6 +60,8 @@ Project → Rebuild All  (或 Ctrl+F7 单文件编译)
 | [project/code/config/pinMap.h](project/code/config/pinMap.h) | 零依赖纯 `#define` 引脚映射 |
 | [project/code/config/configChassis.h](project/code/config/configChassis.h) | 分节参数 §A~§F，含 **§极性段**（所有方向系数的 SSOT） |
 | [project/code/config/configSuction.h](project/code/config/configSuction.h) | 吸盘测试名义波形、C15 去抖与泄压参数，不作为开关实测规格 |
+| [configMission.h](project/code/config/configMission.h) | 五站角度、连续视觉判稳、卸仓位移与试抓分支 |
+| [configServo.h](project/code/config/configServo.h) | C30 转臂与 D14 卸仓的 PWM 参数、两侧抽销方向与速度 |
 | [project/code/chassis_config.h](project/code/chassis_config.h) | 聚合入口头 (include pinMap + configChassis + 枚举 + inline 工具) |
 
 > **极性 SSOT 规则**: 所有方向系数 (`*_OUTPUT_DIR`, `ENCODER_*_DIR`, `IMU_YAW_SIGN`) 集中在 `configChassis.h` §极性段。PID Kp 全部为正；符号由极性段统一处理，不散落在各模块。
@@ -70,7 +72,9 @@ Project → Rebuild All  (或 Ctrl+F7 单文件编译)
 |------|------|
 | [project/user/src/main.c](project/user/src/main.c) | 系统初始化、主循环调度、5ms tick 节拍 |
 | [project/code/app_suction_test.c](project/code/app_suction_test.c) | 模式 4：C15 按住吸附、松手泄压 2 秒后关阀；底盘 STOP |
-| [project/code/app_servo_test.c](project/code/app_servo_test.c) | 模式 5 使用 C15 控制 BDS300 卸仓，C12 回中，底盘停止 |
+| [project/code/app_servo_test.c](project/code/app_servo_test.c) | BDS300 开合和回中。模式 5 独调，模式 14 自动开仓、完赛后按键装仓 |
+| [project/code/app_mission.c](project/code/app_mission.c) | 视觉、步进、底盘、舵机和日志的任务调度 |
+| [project/code/mission_ctrl.c](project/code/mission_ctrl.c) | 五站取放、末站右转及 `MS_BIN_PARK` 至 `MS_BIN_EXIT` 卸仓状态 |
 | [project/code/app_servo_sequence.c](project/code/app_servo_sequence.c) | 模式 6：按键与 Live Watch 手动调角 |
 | [project/code/app_stepper_test.c](project/code/app_stepper_test.c) | 模式 9：升降步进回原点与按键点动；底盘 STOP |
 | [project/user/src/isr.c](project/user/src/isr.c) | PIT/UART/GPT1 中断入口 |
@@ -91,6 +95,9 @@ Project → Rebuild All  (或 Ctrl+F7 单文件编译)
 |------|------|
 | [README.md](README.md) | 工程概览、目录结构、模块说明 |
 | [docs/PINOUT.md](docs/PINOUT.md) | V3.0 主板接口标注、底盘占用、候选接口与复用／供电限制 |
+| [B13 单仓设计](docs/货框整箱卸货设计方案.md) | 仓脚、两侧销架、舵盘、循迹板退出与对框坐标 |
+| [方案迭代](docs/方案迭代/README.md) | 双仓历版原图、机械备份索引和单仓对照 |
+| [分步调试与整车联调](docs/分步调试与整车联调指南.md) | 台架接线、右侧试抓、整场验收和故障排查 |
 | [吸盘模式 4 接线与测试](docs/吸盘模式4接线与测试.md) | 泵阀控制端、供电边界、无负载检查与短按吸放测试 |
 | [代码编写与变更规范.md](代码编写与变更规范.md) | 编码规范、审查清单、AI 助手强制指令 |
 | [docs/Git提交流程.md](docs/Git提交流程.md) | 提交粒度、消息格式、验证清单与不入库资料 |
