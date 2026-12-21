@@ -40,8 +40,11 @@ static void lift_to(mission_ctrl_t *m, const mission_input_t *in, mission_output
         return;
     }
     out->step_delta_mm = down - in->down_mm;
-    out->step_speed_mmps = (m->mode == MISSION_COMPETITION) ?
-                           MISSION_COMPETITION_LIFT_MMPS : MISSION_STEPPER_SPEED_MMPS;
+    out->step_speed_mmps = MISSION_STEPPER_SPEED_MMPS;
+    if (m->mode == MISSION_COMPETITION) {
+        out->step_speed_mmps = MISSION_COMPETITION_LIFT_MMPS;
+        out->step_accel_mmps2 = MISSION_COMPETITION_ACCEL_MMPS2;
+    }
     enter(m, next, in->line.now_ms);
 }
 
@@ -151,7 +154,7 @@ static void finish_station(mission_ctrl_t *m, const mission_input_t *in, mission
         m->retry = 0U;
         if (m->mode == MISSION_COMPETITION) {
             if (m->station == 5U) {
-                /* 保持高位到第 5 条横线，再右转、前移、转臂。 */
+                /* 保持高位到第 5 条横线，停车后车、臂同步转向。 */
                 if (!check_travel_height(m, in, out, MS_TRACK)) { return; }
                 enter(m, MS_TRACK, in->line.now_ms);
             } else {
@@ -266,9 +269,31 @@ static void skip_station(mission_ctrl_t *m, const mission_input_t *in, mission_o
 /* 预测值只能提前减速或停车，不能单独触发加速、反向或吸取。 */
 static float approach_error(float measured, float predicted)
 {
-    if (fabsf(measured) <= MISSION_ALIGN_TOL_MM || fabsf(predicted) <= MISSION_ALIGN_TOL_MM ||
+    if (fabsf(measured) <= MISSION_VISUAL_STOP_MM || fabsf(predicted) <= MISSION_VISUAL_STOP_MM ||
         measured * predicted <= 0.0f) { return 0.0f; }
     return fabsf(predicted) < fabsf(measured) ? predicted : measured;
+}
+
+/* 进入停车区后先等测速稳定，再核对两帧。帧到达时刻和任务时钟都允许回绕。 */
+static void confirm_pick(mission_ctrl_t *m, const mission_input_t *in, mission_output_t *out,
+                         uint8_t fresh)
+{
+    uint32_t now = in->line.now_ms;
+    if (!in->stopped) {
+        m->align_phase = ALIGN_BRAKE;
+        return;
+    }
+    if (m->align_phase == ALIGN_BRAKE) {
+        m->align_phase = ALIGN_CONFIRM;
+        m->since_ms = now;
+    }
+    uint32_t quiet = now - m->since_ms;
+    if (!fresh || quiet < MISSION_VISUAL_QUIET_MS ||
+        now - in->stamp_ms > quiet - MISSION_VISUAL_QUIET_MS) { return; }
+    if (++m->frames >= MISSION_VISUAL_CONFIRM_FRAMES) {
+        out->air = AIR_PUMP;
+        enter(m, MS_PUMP, now);
+    }
 }
 
 /* 模式 14 每个新帧重算速度，帧间只刷新底盘指令。 */
@@ -285,14 +310,15 @@ static void align_competition(mission_ctrl_t *m, const mission_input_t *in, miss
         m->frames = 0U;
         m->since_ms = now;
     }
-    /* 慢帧率时先停车等下一帧，判稳历史只在断流或目标丢失时清掉。 */
-    if (!m->have_target || now - m->last_frame_ms >= MISSION_VISUAL_HOLD_MS) { return; }
+    /* 断流、丢目标或跳号后须从内圈重新进入，不能继承上一段的停车资格。 */
+    if (!previous || !m->have_target) { m->align_phase = ALIGN_APPROACH; }
+    if (fresh && m->align_phase == ALIGN_WAIT_FRAME) {
+        m->align_phase = ALIGN_APPROACH;
+        m->vx_mps = m->vy_mps = 0.0f;
+    }
+    if (!m->have_target) { return; }
     if (fresh) {
-        float px = previous ? x + MISSION_VISUAL_LEAD_FRAMES * (x - m->prev_x_mm) : x;
-        float py = previous ? y + MISSION_VISUAL_LEAD_FRAMES * (y - m->prev_y_mm) : y;
         float error = fmaxf(fabsf(x), fabsf(y));
-        m->prev_x_mm = x;
-        m->prev_y_mm = y;
 
         /* 只在原窗口内延长，抖动、重复帧和反复重获都不能无限续时。 */
         if (m->align_used_ms < MISSION_ALIGN_TIMEOUT_MS &&
@@ -300,17 +326,29 @@ static void align_competition(mission_ctrl_t *m, const mission_input_t *in, miss
             m->best_error_mm = error;
             m->align_grace_ms = m->align_used_ms + MISSION_VISUAL_GRACE_MS;
         }
-        if (in->stopped && error <= MISSION_ALIGN_TOL_MM &&
-            fabsf(px) <= MISSION_ALIGN_TOL_MM && fabsf(py) <= MISSION_ALIGN_TOL_MM) {
-            if (++m->frames >= MISSION_VISUAL_CONFIRM_FRAMES) {
-                out->air = AIR_PUMP;
-                enter(m, MS_PUMP, now);
-                return;
-            }
-        } else {
+        /* 实测双轴进入 3 mm 才停车。停车后允许 4 mm 内的抖动，预测值只管行驶。 */
+        if (error > MISSION_ALIGN_TOL_MM) {
+            /* 重新起步时，停车前的偏差已不能反映这一拍的运动趋势。 */
+            if (m->align_phase != ALIGN_APPROACH) { previous = 0U; }
+            m->align_phase = ALIGN_APPROACH;
             m->frames = 0U;
+        } else if (m->align_phase == ALIGN_APPROACH && error <= MISSION_VISUAL_STOP_MM) {
+            m->align_phase = ALIGN_BRAKE;
+            m->vx_mps = m->vy_mps = 0.0f;
         }
-
+    }
+    if (m->align_phase == ALIGN_BRAKE || m->align_phase == ALIGN_CONFIRM) {
+        confirm_pick(m, in, out, fresh);
+        return;
+    }
+    if (now - m->last_frame_ms >= MISSION_VISUAL_HOLD_MS) { return; }
+    if (fresh) {
+        /* 静止时画面抖动不代表车在靠近，不能用外推值反复打断起步。 */
+        uint8_t predict = (uint8_t)(previous && !in->stopped);
+        float px = predict ? x + MISSION_VISUAL_LEAD_FRAMES * (x - m->prev_x_mm) : x;
+        float py = predict ? y + MISSION_VISUAL_LEAD_FRAMES * (y - m->prev_y_mm) : y;
+        m->prev_x_mm = x;
+        m->prev_y_mm = y;
         x = approach_error(x, px);
         y = approach_error(y, py);
         /* 末站满载时先横移，停止横向给速后即可修正纵向。 */
@@ -325,6 +363,14 @@ static void align_competition(mission_ctrl_t *m, const mission_input_t *in, miss
         m->vy_mps = y * scale;
     }
     if (m->vx_mps != 0.0f || m->vy_mps != 0.0f) {
+        /* 运动中不长时间追旧坐标。留在速度闭环，避免慢帧间反复清轮速滤波。 */
+        if (!in->stopped && now - m->last_frame_ms >= MISSION_VISUAL_COAST_MS) {
+            m->align_phase = ALIGN_WAIT_FRAME;
+        }
+        if (m->align_phase == ALIGN_WAIT_FRAME) {
+            velocity(out, 0.0f, 0.0f, yaw);
+            return;
+        }
         float boost = 1.0f;
         uint32_t waiting = now - m->since_ms;
         if (waiting > MISSION_VISUAL_STALL_MS) {
@@ -372,6 +418,7 @@ mission_output_t mission_ctrl_step(mission_ctrl_t *m, const mission_input_t *in)
     const uint8_t fresh = (uint8_t)(in->valid && (!m->have_seq || in->seq != m->last_seq) &&
                                     (now - in->stamp_ms < MISSION_VISION_TIMEOUT_MS));
 
+    out.step_accel_mmps2 = STEPPER_ACCEL_MMPS2;
     if (m->state >= MS_BIN_PARK && m->state <= MS_BIN_EXIT) {
         unload_bin(m, in, &out);
         return out;
@@ -394,8 +441,8 @@ mission_output_t mission_ctrl_step(mission_ctrl_t *m, const mission_input_t *in)
         m->last_seq = in->seq;
         m->last_frame_ms = in->stamp_ms;
     }
-    /* 预降时仍须刷新巡线。仅整箱下降末段允许提前泄气，步进未停时禁止关阀回提。 */
-    if (in->busy && !(competition && m->state == MS_TRACK) &&
+    /* 空臂预降时持续刷新巡线或末站前移。停车后仍要等步进完成再观察。 */
+    if (in->busy && !(competition && (m->state == MS_TRACK || m->state == MS_FORWARD_FIFTH)) &&
         !(m->state == MS_DROP && m->unloading && unload_release_due(in->down_mm))) {
         return out;
     }
@@ -495,10 +542,15 @@ mission_output_t mission_ctrl_step(mission_ctrl_t *m, const mission_input_t *in)
     case MS_CROSS_STOP:
         if (!in->stopped) { break; }
         if (m->station == 5U) {
-            if (!check_travel_height(m, in, &out, MS_TURN_FIFTH)) { break; }
+            if (competition) {
+                turn(m, in, &out, pick_deg, MS_TURN_FIFTH);
+                if (m->state == MS_FAULT) { break; }
+            } else {
+                if (!check_travel_height(m, in, &out, MS_TURN_FIFTH)) { break; }
+                enter(m, MS_TURN_FIFTH, now);
+            }
             out.drive = DRIVE_TURN_BY;
             out.yaw_deg = yaw;
-            enter(m, MS_TURN_FIFTH, now);
         } else {
             m->start_y_m = in->line.pose_y_m;
             start_line(m, &in->line, MS_ADVANCE);
@@ -515,10 +567,16 @@ mission_output_t mission_ctrl_step(mission_ctrl_t *m, const mission_input_t *in)
             break;
         }
         if (m->state == MS_TURN_FIFTH) {
-            if (in->line.chassis_arrived) {
-                m->start_y_m = in->line.pose_y_m;
+            if (!in->line.chassis_arrived) { break; }
+            if (competition) {
+                /* 车先到角也等空臂跟上。转向全程保持高位，只在前移段预降。 */
+                if (!in->servo_cmd_at_target || elapsed < MISSION_SERVO_SETTLE_MS) { break; }
+                if (!check_travel_height(m, in, &out, MS_FORWARD_FIFTH)) { break; }
+                lift_to(m, in, &out, MISSION_OBSERVE_LIP_MM, MS_FORWARD_FIFTH);
+            } else {
                 enter(m, MS_FORWARD_FIFTH, now);
             }
+            m->start_y_m = in->line.pose_y_m;
             break;
         }
         /* 转车后沿场地 +Y 走 145 mm，比赛同时收回偏离中线的 X。 */
@@ -535,7 +593,7 @@ mission_output_t mission_ctrl_step(mission_ctrl_t *m, const mission_input_t *in)
             dy = fmaxf(dy, 0.0f);
             if (dy < LINE_TRACK_TRIM_TOL_M && fabsf(dx) <= LINE_TRACK_TRIM_TOL_M) { dx = 0.0f; }
             distance = sqrtf(dx * dx + dy * dy);
-            scale = short_move_speed(distance, MISSION_SHORT_MOVE_MPS) / distance;
+            scale = short_move_speed(distance, MISSION_COMPETITION_ADVANCE_MPS) / distance;
             velocity(&out, (c * dx - s * dy) * scale, (s * dx + c * dy) * scale, yaw);
         } else {
             float a = yaw * DEG_TO_RAD;
@@ -544,7 +602,10 @@ mission_output_t mission_ctrl_step(mission_ctrl_t *m, const mission_input_t *in)
         break;
     }
     case MS_AT_PICK:
-        if (in->stopped) {
+        if (competition) {
+            /* 末站已发过预降，沿用同一套高度、停稳和指令角校验。 */
+            enter(m, MS_LOWER_OBSERVE, now);
+        } else if (in->stopped) {
             turn(m, in, &out, pick_deg, MS_TURN_PICK);
         }
         break;
@@ -574,7 +635,7 @@ mission_output_t mission_ctrl_step(mission_ctrl_t *m, const mission_input_t *in)
         enter(m, MS_OBSERVE, now);
         break;
     case MS_OBSERVE:
-        if (elapsed >= MISSION_OBSERVE_SETTLE_MS) {
+        if (elapsed >= (competition ? MISSION_COMPETITION_OBSERVE_MS : MISSION_OBSERVE_SETTLE_MS)) {
             m->frames = 0U;
             m->have_target = 0U;
             m->align_grace_ms = 0U;
@@ -690,7 +751,7 @@ mission_output_t mission_ctrl_step(mission_ctrl_t *m, const mission_input_t *in)
         break;
     }
     case MS_PUMP:
-        if (elapsed >= MISSION_PUMP_LEAD_MS) {
+        if (elapsed >= (competition ? MISSION_COMPETITION_PUMP_LEAD_MS : MISSION_PUMP_LEAD_MS)) {
             float lip = m->unloading ? MISSION_BRIDGE_LIP_MM - MISSION_BRIDGE_PRESS_MM :
                         MISSION_BLOCK_TOP_MM - MISSION_PICK_PRESS_MM - m->retry * MISSION_RETRY_EXTRA_MM;
             lift_to(m, in, &out, lip, MS_PRESS);

@@ -88,7 +88,11 @@
 #define LINE_TRACK_DWELL_MS             (1000U)  /* 站 1～4 到吸点后观察 */
 #define LINE_TRACK_SEG_TIMEOUT_MS       (8000U)
 #define LINE_TRACK_WINDOW_M             (0.090f)
-#define LINE_TRACK_LAST_SEEK_EXTRA_M    (0.015f) /* 模式 14 末站里程到线后继续找线的距离 */
+#define LINE_TRACK_LAST_SEEK_EXTRA_M    (0.040f) /* 模式 14 末站里程可能比横线提前，仍在原窗口内确认 */
+#define LINE_TRACK_ADVANCE_MAX_MPS      (0.68f)  /* 模式 14 FAST，横线已确认后的 75 mm */
+#define LINE_TRACK_ADVANCE_SLOW_M       (0.020f) /* 最后 20 mm 恢复找线速度上限再制动 */
+#define LINE_TRACK_TRIM_MAX_MPS         (0.32f)  /* 模式 14 制动后按剩余距离收速 */
+#define LINE_TRACK_TRIM_KP_PER_S        (22.0f)
 #define LINE_TRACK_TRIM_TOL_M           (0.010f) /* 模式 14 停车微调每轴目标，末站前移也用此横向容差 */
 #define LINE_TRACK_TRIM_MS              (500U)   /* 超时转入原有停车观察流程 */
 #define LINE_TRACK_PICK_ADVANCE_M       (0.075f)

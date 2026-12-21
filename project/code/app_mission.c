@@ -114,7 +114,7 @@ static void apply(const mission_output_t *out)
         float steps = out->step_delta_mm * STEPPER_STEPS_PER_MM;
         int32_t delta = (int32_t)(steps + ((steps < 0.0f) ? -0.5f : 0.5f));
         if (!stepper_move(delta, out->step_speed_mmps * STEPPER_STEPS_PER_MM,
-                          STEPPER_ACCEL_MMPS2 * STEPPER_STEPS_PER_MM)) {
+                          out->step_accel_mmps2 * STEPPER_STEPS_PER_MM)) {
             chassis_ctrl_stop();
             s_mission.state = MS_FAULT;
         }
@@ -164,7 +164,7 @@ void app_mission_task(void)
            s_mission.state == MS_RETREAT || s_mission.state == MS_RELEASE ||
            (s_mission.state >= MS_BIN_PARK && s_mission.state <= MS_BIN_EXIT) ||
            s_mission.state == MS_TRACK_TURN || s_mission.state == MS_TURN_PICK ||
-           s_mission.state == MS_CROSS_STOP ||
+           s_mission.state == MS_CROSS_STOP || s_mission.state == MS_TURN_FIFTH ||
            s_mission.state == MS_LOWER_OBSERVE || s_mission.state == MS_SKIP)))) {
         in.home_hit |= (uint8_t)(gpio_get_level(STEPPER_HOME_SWITCH_PIN) == GPIO_LOW);
     }

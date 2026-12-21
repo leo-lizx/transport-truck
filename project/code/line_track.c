@@ -129,6 +129,11 @@ static float plan_speed(line_track_t *lt, float bar_y, float slope_y, float dist
                            entry_blend() * (LINE_TRACK_BEND1_CRUISE_MPS - LINE_TRACK_BEND1_CENTER_MPS));
         }
     }
+    /* 已过横线，不再整段维持找线低速。仍按实际剩余距离收速，保留原制动点。 */
+    if (lt->state == LT_STATE_ADVANCE && distance > 0.0f) {
+        d = distance - LINE_TRACK_ADVANCE_SLOW_M;
+        cruise = fminf(cruise, LINE_TRACK_ADVANCE_MAX_MPS);
+    }
     /* v·T + (v² - v抓线²)/(2a) ≤ d。预留一拍底盘响应时间后求解限速。 */
     if (d > limit * LT_CHASSIS_PERIOD_S) {
         float dv = decel * LT_CHASSIS_PERIOD_S;
@@ -201,6 +206,11 @@ static lf_output_t follow_velocity(line_track_t *lt, float plan_vy, float error_
     float b = feed * blend * plan_vy + LINE_TRACK_KP_PER_S * error_m;
     float vx;
 
+    /* 比赛找横线时，前沿只压黑部分探头也可能持续多拍。保留降速，避免按全白追线爬行。 */
+    if (lt->competition && lt->state == LT_STATE_SEEK &&
+        lt->meas.black_count > LINE_TRACK_NORMAL_MAX_COUNT && LINE_TRACK_SPEED == LINE_TRACK_FAST) {
+        floor_vy = LINE_TRACK_ON_LINE_VY_MPS;
+    }
     /* 内切时剩余探头余量也约束纵速，避免贴外缘时误差仍很小。 */
     if (!inertial && lt->meas.valid) {
         float offset = fabsf(lt->offset_filt_mm);
@@ -305,6 +315,8 @@ static float tracking_error(line_track_t *lt, float model_m, float distance)
 static lf_output_t advance(line_track_t *lt, const lf_input_t *in, float pick_y, float dt_s)
 {
     float bar_y = in->pose_y_m + LINE_BAR_AHEAD_M;
+    float remaining = pick_y - bar_y;
+    float plan_distance = 0.0f;
     float error;
 
     lt->target_offset_mm = 0.0f;
@@ -312,7 +324,7 @@ static lf_output_t advance(line_track_t *lt, const lf_input_t *in, float pick_y,
     if (lost_too_far(lt, in)) {
         return fault_out(lt, LT_FAULT_LOST, in->now_ms);
     }
-    if (pick_y - bar_y <= brake_distance(lt)) {
+    if (remaining <= brake_distance(lt)) {
         lf_output_t out = {LF_CMD_MOVE_TO};
         out.target_x_m = line_path_x(pick_y);
         out.target_y_m = pick_y - LINE_BAR_AHEAD_M;
@@ -321,11 +333,16 @@ static lf_output_t advance(line_track_t *lt, const lf_input_t *in, float pick_y,
         enter_state(lt, LT_STATE_STOPPING, in->now_ms);
         return out;
     }
+    if (lt->competition && lt->station < LINE_STOP_COUNT && LINE_TRACK_SPEED == LINE_TRACK_FAST) {
+        plan_distance = remaining;
+        /* 弯顶后的横移滞后会拖长停后微调，前馈先指向吸点，红外仍按当前读数纠偏。 */
+        lt->slope = (line_path_x(pick_y) - line_path_x(bar_y)) / remaining;
+    }
     error = line_path_x(bar_y) - in->pose_x_m;
     if (lt->meas.valid) {
         error = tracking_error(lt, error, 0.0f);
     }
-    return follow_velocity(lt, plan_speed(lt, bar_y, bar_y, 0.0f, dt_s), error, dt_s, 0U);
+    return follow_velocity(lt, plan_speed(lt, bar_y, bar_y, plan_distance, dt_s), error, dt_s, 0U);
 }
 
 /* 制动与停后微调共用探头目标，比赛末站的前移留到右转后。 */
@@ -545,8 +562,8 @@ lf_output_t line_track_step(line_track_t *lt, const lf_input_t *in)
             float dx = line_path_x(y) - in->pose_x_m;
             float dy = y - LINE_BAR_AHEAD_M - in->pose_y_m;
             if (fabsf(dx) > LINE_TRACK_TRIM_TOL_M || fabsf(dy) > LINE_TRACK_TRIM_TOL_M) {
-                float gain = fminf(LINE_TRACK_CENTER_KP_PER_S,
-                                   LINE_SEEK_SPEED_MPS / sqrtf(dx * dx + dy * dy));
+                float gain = fminf(LINE_TRACK_TRIM_KP_PER_S,
+                                   LINE_TRACK_TRIM_MAX_MPS / sqrtf(dx * dx + dy * dy));
                 return velocity(lt, dx * gain, dy * gain);
             }
         }

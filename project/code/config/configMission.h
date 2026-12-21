@@ -52,7 +52,8 @@
 #define MISSION_STEPPER_MAX_DOWN_MM         (170.0f)
 #define MISSION_HOME_SEARCH_MM              (MISSION_STEPPER_MAX_DOWN_MM + 10.0f)
 #define MISSION_STEPPER_SPEED_MMPS          (60.0f)
-#define MISSION_COMPETITION_LIFT_MMPS       (75.0f)  /* 模式 14 常规升降，回零仍按快慢两段执行 */
+#define MISSION_COMPETITION_LIFT_MMPS       (135.0f) /* 模式 14 常规升降，18 kHz，回零单独限速 */
+#define MISSION_COMPETITION_ACCEL_MMPS2     (550.0f)
 #define MISSION_SAFE_LIP_MM                 (182.0f)
 #define MISSION_TRAVEL_LIP_MM               (185.0f)
 /* 棋盘格垫在 35 mm 块上，胶唇到格面为 133 - (35 + 3.3) = 94.7 mm。
@@ -67,10 +68,11 @@
 #define MISSION_UNLOAD_TOP_SETTLE_MS        (200U)   /* 整箱提到软件最高位后，保持中桥角等货框稳定 */
 #define MISSION_UNLOAD_LIP_MM               (110.0f)                 /* 实测货箱净高 110mm */
 #define MISSION_PUMP_LEAD_MS                (100U)
+#define MISSION_COMPETITION_PUMP_LEAD_MS    (20U)    /* 开泵后等一拍底盘周期，再带泵下降 98 mm */
 #define MISSION_VACUUM_HOLD_MS              (250U)   /* 取物块下压到位后保压 */
 #define MISSION_BRIDGE_HOLD_MS              (750U)   /* 吸货框下压到位后保压 */
 #define MISSION_RELEASE_MS                  (350U)   /* 分层放料及左右单站试抓 */
-#define MISSION_COMPETITION_RELEASE_MS      (1100U)  /* 模式 14 五站放块，原地停泵开阀，等物块脱吸落仓 */
+#define MISSION_COMPETITION_RELEASE_MS      (500U)   /* 模式 14 五站放块，原地停泵开阀，等物块脱吸落仓 */
 #define MISSION_STATION5_RELEASE_MS         (700U)   /* 模式 15 第 5 站放块后原地泄气 */
 /* 整箱开阀后约 500 ms 才脱吸。提前量从下降到位时刻倒推，开阀总时长含下降段。 */
 #define MISSION_UNLOAD_RELEASE_LEAD_MS      (450U)   /* 设为 0 则到位后再泄气 */
@@ -82,14 +84,18 @@
 #define MISSION_VISION_TIMEOUT_MS           (150U)
 #define MISSION_CAMERA_START_FRAMES         (3U)     /* 模式 14 发车前确认相机连续出帧，允许空画面 */
 #define MISSION_OBSERVE_SETTLE_MS           (250U)
+#define MISSION_COMPETITION_OBSERVE_MS      (120U)   /* 已停车且预降到位后再接收新帧 */
 #define MISSION_ALIGN_TIMEOUT_MS            (5000U)
-#define MISSION_VISUAL_KP_PER_S             (7.0f)   /* 模式 14 连续视觉纠偏 */
+#define MISSION_VISUAL_KP_PER_S             (10.0f)  /* 模式 14 连续视觉纠偏 */
 #define MISSION_VISUAL_MIN_MPS              (0.045f)
 #define MISSION_VISUAL_LEAD_FRAMES          (1.5f)   /* OpenART EMA α=0.45，按相邻帧变化提前收速 */
-#define MISSION_VISUAL_HOLD_MS              (80U)    /* 最长沿用上一帧速度的时间 */
-#define MISSION_VISUAL_STALL_MS             (120U)   /* 持续给速仍静止，才开始提高起步速度 */
-#define MISSION_VISUAL_START_MPS            (0.10f)  /* 起步补偿上限 */
-#define MISSION_VISUAL_START_ACCEL          (0.30f)  /* m/s² */
+#define MISSION_VISUAL_COAST_MS             (35U)    /* 已移动时，约一帧未更新就收速等新帧 */
+#define MISSION_VISUAL_HOLD_MS              (80U)    /* 帧过期后停车，静止起步也不得继续给速 */
+#define MISSION_VISUAL_STALL_MS             (60U)    /* 连续三个底盘周期给速仍静止才补偿 */
+#define MISSION_VISUAL_START_MPS            (0.12f)  /* 起步补偿上限，检测到运动即撤掉 */
+#define MISSION_VISUAL_START_ACCEL          (0.90f)  /* m/s² */
+#define MISSION_VISUAL_STOP_MM              (3.0f)   /* 两轴均进入停车区后，超过 MISSION_ALIGN_TOL_MM 才重新纠偏 */
+#define MISSION_VISUAL_QUIET_MS             (40U)    /* 车速连续达标两个底盘周期后，才计入新帧 */
 #define MISSION_VISUAL_CONFIRM_FRAMES       (2U)     /* 停稳后连续对准才开泵 */
 #define MISSION_VISUAL_PROGRESS_MM          (2.0f)
 #define MISSION_VISUAL_GRACE_MS             (1000U)  /* 首次发现或偏差明显缩小时留出收尾时间 */
@@ -112,6 +118,7 @@
 #define MISSION_SHORT_MOVE_MPS              (0.30f)
 #define MISSION_STATION5_YAW_DEG            (59.5f)
 #define MISSION_STATION5_ADVANCE_M          (0.145f)
+#define MISSION_COMPETITION_ADVANCE_MPS     (0.52f)  /* 第五站转车后沿场地 +Y 前移 */
 #define MISSION_STATION5_PHASE_TIMEOUT_MS   (4000U)  /* 模式 14 右转、前移分段计时 */
 
 /* 模式 14，B13 对框首试值。场地 X 向左、Y 向前，红框中心 (-252.5, 2325) mm。
@@ -121,10 +128,10 @@
 #define MISSION_BIN_LEFT_M                  (0.0244f)
 #define MISSION_BIN_NOMINAL_PICK_Y_M        (2.3006f) /* 第五站未对准而试吸时的场地参考 */
 #define MISSION_BIN_EXIT_M                  (0.100f)
-#define MISSION_BIN_APPROACH_MPS            (0.30f)
-#define MISSION_BIN_EXIT_MPS                (0.18f)
+#define MISSION_BIN_APPROACH_MPS            (0.40f)
+#define MISSION_BIN_EXIT_MPS                (0.32f)
 #define MISSION_BIN_CRAWL_MPS               (0.10f)
-#define MISSION_BIN_POSITION_KP             (7.0f)    /* 1/s，短移末段减速 */
+#define MISSION_BIN_POSITION_KP             (14.0f)   /* 1/s，前移、对框、退出末段减速 */
 #define MISSION_BIN_POSITION_TOL_M          (0.0025f)
 #define MISSION_BIN_YAW_TOL_DEG             (1.0f)
 #define MISSION_BIN_STOP_MS                 (150U)    /* 对框后连续停稳才抽销 */

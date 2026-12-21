@@ -201,14 +201,16 @@ uint8_t stepper_move(int32_t delta, float speed, float accel)
 {
     CHECK(!sim.busy && speed > 0 && accel > 0);
     CHECK(speed <= STEPPER_DRIVER_MAX_HZ);
-    NEAR(accel / STEPPER_STEPS_PER_MM, 400.0f);
     if (s_mission.state == MS_HOME_FAST) {
+        NEAR(accel / STEPPER_STEPS_PER_MM, 400.0f);
         NEAR(speed / STEPPER_STEPS_PER_MM, 25.0f);
     } else if (s_mission.state == MS_HOME_BACKOFF || s_mission.state == MS_HOME_SLOW ||
                s_mission.state == MS_READY) {
+        NEAR(accel / STEPPER_STEPS_PER_MM, 400.0f);
         NEAR(speed / STEPPER_STEPS_PER_MM, 2.0f);
     } else {
-        NEAR(speed / STEPPER_STEPS_PER_MM, s_mission.mode == MISSION_COMPETITION ? 75.0f : 60.0f);
+        NEAR(speed / STEPPER_STEPS_PER_MM, s_mission.mode == MISSION_COMPETITION ? 135.0f : 60.0f);
+        NEAR(accel / STEPPER_STEPS_PER_MM, s_mission.mode == MISSION_COMPETITION ? 550.0f : 400.0f);
     }
     if (sim.ready) {
         CHECK(sim.nlip < 32U);
@@ -559,7 +561,7 @@ static void trip(mission_mode_t mode, int scenario)
                 }
             }
             if (before == MS_RELEASE && !s_mission.unloading && s_mission.state != before) {
-                CHECK(now - release_ms == 1100U && !sim.valve && !sim.pump);
+                CHECK(now - release_ms == 500U && !sim.valve && !sim.pump);
             }
         }
         if (s_mission.state == MS_TURN_UNLOAD && !at_angle_ms && sim.servo == MISSION_SERVO_UNLOAD_DEG) {
@@ -670,7 +672,7 @@ static void trip(mission_mode_t mode, int scenario)
             }
         }
         if (s_mission.state == MS_PRESS) {
-            CHECK(now - pump_ms == 100U && sim.pump);
+            CHECK(now - pump_ms == (competition ? 20U : 100U) && sim.pump);
             NEAR(sim.lips[sim.nlip-1U], s_mission.unloading ? 141.0f :
                  (s_mission.retry ? 31.0f : 32.0f));
         }
@@ -853,7 +855,10 @@ static void trip(mission_mode_t mode, int scenario)
             CHECK((s->events & MLOG_FIRST) && s->first.conf == 90U && s->first.area_div8);
             CHECK(s->ready.ms < s->first.pose.ms);
             CHECK(s->first.pose.ms < s->pump.pose.ms);
-            if (scenario != OFFSET_BLOCKS) { CHECK(s->pump.pose.ms - s->first.pose.ms == 40U); }
+            if (scenario != OFFSET_BLOCKS) {
+                /* 每 40 ms 收一帧，停车帧不计入停稳后的两帧。 */
+                CHECK(s->pump.pose.ms - s->first.pose.ms == MISSION_VISUAL_QUIET_MS + 40U);
+            }
             CHECK(s->pump.pose.arm_cd == (i == 4U ? 5950 : (i & 1U) ? 5500 : -5500));
             if (scenario == OFFSET_BLOCKS) {
                 CHECK(s->starts && s->count >= 2U && !s->moving);
@@ -1042,9 +1047,33 @@ static void test_competition_parking(void)
     CHECK(!tick(5, 0).line.set_pose);
     in.line.raw_state = 0xE7U;
     CHECK(!tick(5, 0).line.set_pose);
+#if LINE_TRACK_SPEED == LINE_TRACK_FAST
+    /* 首弯实测 0xE1 持续多拍。它既不能触发重定位，也不能降到全白爬行速度。 */
+    in.line.raw_state = 0xE1U;
+    for (unsigned i = 0; i < 16U; ++i) {
+        out = tick(5, 0);
+        CHECK(!out.line.set_pose && !m.track.cross_done);
+    }
+    NEAR(out.line.vy_mps, LINE_TRACK_ON_LINE_VY_MPS);
+#endif
     in.line.raw_state = 0x80U;
     CHECK(!tick(5, 0).line.set_pose);
     CHECK(tick(5, 0).line.set_pose && m.track.cross_done == 1U);
+#if LINE_TRACK_SPEED == LINE_TRACK_FAST
+    in.line.raw_state = 0xE7U;
+    for (unsigned i = 1U; i <= 16U; ++i) {
+        in.line.pose_y_m = cross_y[1] - LINE_BAR_AHEAD_M + i * 0.001f;
+        out = tick(5, 0);
+        CHECK(out.line.type == LF_CMD_VELOCITY && out.line.vy_mps <= LINE_TRACK_ADVANCE_MAX_MPS);
+    }
+    CHECK(out.line.vy_mps > LINE_TRACK_SEEK_SPEED_MPS);
+    for (unsigned i = 17U; i <= 55U; ++i) {
+        in.line.pose_y_m = cross_y[1] - LINE_BAR_AHEAD_M + i * 0.001f;
+        out = tick(5, 0);
+        CHECK(out.line.type == LF_CMD_VELOCITY);
+    }
+    NEAR(out.line.vy_mps, LINE_TRACK_SEEK_SPEED_MPS);
+#endif
     in.line.pose_y_m = target_y - LINE_BAR_AHEAD_M + 0.001f;
     in.line.raw_state = 0xE7U;
     CHECK(tick(5, 0).line.type == LF_CMD_MOVE_TO);
@@ -1071,10 +1100,13 @@ static void test_competition_parking(void)
     in.line.pose_y_m = 2.1525f;
     in.line.raw_state = 0xE7U;
     CHECK(tick(5, 0).line.type == LF_CMD_VELOCITY && !m.track.cross_missed);
+    in.line.pose_y_m = 2.183f; /* 超出原先的 15 mm，仍可由探头确认末站。 */
+    CHECK(tick(5, 0).line.type == LF_CMD_VELOCITY && !m.track.cross_missed);
     in.line.raw_state = 0U;
     CHECK(!tick(5, 0).line.set_pose);
     out = tick(5, 0);
     CHECK(out.line.set_pose && out.line.type == LF_CMD_MOVE_TO);
+    NEAR(out.line.pose_y_m, 2.149f);
     CHECK(m.track.cross_done == 1U && !m.track.cross_missed);
     in.line.pose_x_m = 0.0273f;
     in.line.chassis_arrived = 1U;
@@ -1089,16 +1121,32 @@ static void test_competition_fifth_move(void)
     ++cases;
     memset(&in, 0, sizeof(in));
     mission_ctrl_init(&m, MISSION_COMPETITION);
-    m.state = MS_TURN_FIFTH;
-    m.station = 5U;
+    m.state = MS_CROSS_STOP;
+    m.station = m.track.station = 5U;
+    in.stopped = 1U;
+    in.down_mm = STEPPER_READY_MM;
+    out = tick(5, 0);
+    CHECK(out.drive == DRIVE_TURN_BY && out.set_servo && !out.step_delta_mm);
+    NEAR(out.yaw_deg, -59.5f);
+    NEAR(out.servo_deg, 145.0f);
+    CHECK(m.state == MS_TURN_FIFTH);
+    in.servo_cmd_at_target = 1U;
+    CHECK(!tick(750U, 0).step_delta_mm && m.state == MS_TURN_FIFTH);
+    in.servo_cmd_at_target = 0U;
     in.line.chassis_arrived = 1U;
     in.line.pose_x_m = 0.0332f;
     in.line.pose_y_m = 2.1328f;
     in.yaw_deg = -59.5f;
-    (void)tick(1755, 0);
+    CHECK(!tick(1005U, 0).step_delta_mm && m.state == MS_TURN_FIFTH);
+    in.servo_cmd_at_target = 1U;
+    out = tick(5, 0);
     CHECK(m.state == MS_FORWARD_FIFTH);
+    NEAR(out.step_delta_mm, 55.0f);
+    in.busy = 1U;
     out = tick(5, 0);
     CHECK(out.drive == DRIVE_VELOCITY && out.yaw_deg == -59.5f);
+    NEAR(hypotf(out.vx_mps, out.vy_mps), 0.52f);
+    CHECK(!out.step_delta_mm && !out.set_servo);
     CHECK(0.507538f * out.vx_mps - 0.861629f * out.vy_mps < -0.01f);
     in.line.pose_y_m += 0.135f;
     in.line.pose_x_m = -0.012f;
@@ -1109,13 +1157,34 @@ static void test_competition_fifth_move(void)
     CHECK(tick(5, 0).drive == DRIVE_VELOCITY);
     in.line.pose_x_m = 0.006f;
     CHECK(tick(5, 0).drive == DRIVE_STOP && m.state == MS_AT_PICK);
+    CHECK(!tick(5, 0).set_servo && m.state == MS_AT_PICK);
+    in.busy = 0U;
+    in.down_mm = MISSION_DOWN_MM(130.0f);
+    in.stopped = 0U;
+    out = tick(5, 0);
+    CHECK(!out.set_servo && !out.step_delta_mm && m.state == MS_LOWER_OBSERVE);
+    CHECK(tick(5, 0).air == AIR_KEEP && m.state == MS_LOWER_OBSERVE);
+    in.stopped = 1U;
+    CHECK(tick(5, 0).air == AIR_KEEP && m.state == MS_OBSERVE);
+    CHECK(tick(115, 1).air == AIR_KEEP && m.state == MS_OBSERVE);
+    CHECK(tick(5, 1).air == AIR_KEEP && m.state == MS_ALIGN);
+    CHECK(tick(5, 0).air == AIR_KEEP && !m.frames);
     ++cases;
     m.state = MS_FORWARD_FIFTH;
+    in.busy = 1U;
     in.line.pose_y_m = m.start_y_m;
     CHECK(tick(5000, 0).drive == DRIVE_STOP && m.state == MS_FAULT);
+    in.busy = 0U;
     m.state = MS_TURN_FIFTH;
     in.line.chassis_arrived = 0U;
     CHECK(tick(5000, 0).drive == DRIVE_STOP && m.state == MS_FAULT);
+    m.state = MS_TURN_FIFTH;
+    m.since_ms = in.line.now_ms;
+    in.line.chassis_arrived = 1U;
+    in.down_mm = STEPPER_READY_MM;
+    in.home_hit = 1U;
+    out = tick(1000, 0);
+    CHECK(out.drive == DRIVE_STOP && !out.step_delta_mm && m.state == MS_FAULT);
 }
 
 static void test_competition_overlap(void)
@@ -1399,8 +1468,8 @@ static void test_vision(void)
     out = tick(0, 1);
     CHECK(out.drive == DRIVE_VELOCITY);
     /* 第 1～4 站与模式 15 对称侧抓相同，右 -55°、左 +55°。 */
-    NEAR(out.vx_mps, -0.819152f * 0.140f);
-    NEAR(out.vy_mps,  0.573576f * 0.140f);
+    NEAR(out.vx_mps, -0.819152f * 0.200f);
+    NEAR(out.vy_mps,  0.573576f * 0.200f);
     align_at(0U);
     in.ex_mm = 0.0f;
     in.ey_mm = 125.0f;
@@ -1463,11 +1532,12 @@ static void test_vision(void)
 
     /* 临近截止才识别，留出复核窗口。模式 13 仍保留 5 mm 降级。 */
     align_at(UINT32_MAX - 10U);
-    in.ex_mm = 3.0f;
+    in.ex_mm = 2.0f;
     in.ey_mm = 2.0f;
     out = tick(MISSION_ALIGN_TIMEOUT_MS - 5U, 1);
-    CHECK(out.drive == DRIVE_STOP && out.air == AIR_KEEP && m.frames == 1U);
+    CHECK(out.drive == DRIVE_STOP && out.air == AIR_KEEP && !m.frames);
     CHECK(tick(5, 0).air == AIR_KEEP && !m.skipped);
+    CHECK(tick(35, 1).air == AIR_KEEP && m.frames == 1U);
     CHECK(tick(35, 1).air == AIR_PUMP && m.state == MS_PUMP);
     align_at(UINT32_MAX - 10U);
     m.mode = MISSION_LINK_TEST;
@@ -1514,11 +1584,12 @@ static void test_vision(void)
     CHECK(tick(40U, 1).air == AIR_KEEP && m.frames == 1U);
     CHECK(tick(35U, 0).air == AIR_KEEP && m.frames == 1U);
     CHECK(tick(5U, 1).air == AIR_PUMP && m.state == MS_PUMP);
-    CHECK(!tick(95U, 0).step_delta_mm);
+    CHECK(!tick(15U, 0).step_delta_mm);
     out = tick(5U, 0);
     CHECK(m.state == MS_PRESS && out.air == AIR_KEEP && !m.skipped);
     NEAR(out.step_delta_mm, 98.0f);
-    NEAR(out.step_speed_mmps, 75.0f);
+    NEAR(out.step_speed_mmps, 135.0f);
+    NEAR(out.step_accel_mmps2, 550.0f);
 }
 
 static void test_right_drop_start(void)
@@ -1647,6 +1718,76 @@ static void test_fifth_camera_axes(mission_mode_t mode)
     }
 }
 
+/* 第一站取块角相对中心为 -55°，把指定车体误差换回相机的臂系输入。 */
+static void first_station_error(float x, float y)
+{
+    in.ex_mm = -0.819152f * x + 0.573576f * y;
+    in.ey_mm =  0.573576f * x + 0.819152f * y;
+}
+
+static void test_competition_pick_window(void)
+{
+    align_at(0U);
+    first_station_error(20.0f, 0.0f);
+    NEAR(tick(0U, 1).vx_mps, 0.20f);
+    align_at(0U);
+    first_station_error(6.0f, 0.0f);
+    NEAR(tick(0U, 1).vx_mps, 0.06f);
+
+    /* 静止时读数由 6 变成 4，不能靠外推误判已经到位。 */
+    first_station_error(4.0f, 0.0f);
+    NEAR(tick(40U, 1).vx_mps, 0.045f);
+    CHECK(tick(35U, 0).vx_mps > 0.045f);
+    in.stopped = 0U;
+    mission_output_t out = tick(5U, 0);
+    CHECK(out.drive == DRIVE_VELOCITY && !out.vx_mps && !out.vy_mps);
+    in.stopped = 1U;
+    CHECK(!tick(20U, 0).vx_mps && !m.frames);
+    CHECK(tick(20U, 0).drive == DRIVE_STOP);
+    CHECK(tick(5U, 1).vx_mps > 0.0f && !m.frames);
+    in.stopped = 0U;
+    CHECK(tick(30U, 0).vx_mps > 0.0f);
+    CHECK(!tick(5U, 0).vx_mps);
+    CHECK(tick(5U, 1).vx_mps > 0.0f);
+
+    /* 停车后的早帧即使延迟到第 45 ms 才被读取，也不能算作稳态帧。 */
+    align_at(UINT32_MAX - 20U);
+    first_station_error(3.6f, 0.0f);
+    CHECK(tick(0U, 1).drive == DRIVE_VELOCITY);
+    first_station_error(2.8f, 0.0f);
+    CHECK(tick(10U, 1).drive == DRIVE_STOP && !m.frames);
+    ++in.seq;
+    in.stamp_ms = in.line.now_ms + 35U;
+    CHECK(tick(45U, 0).air == AIR_KEEP && !m.frames);
+    first_station_error(2.0f, 0.0f);
+    CHECK(tick(15U, 1).air == AIR_KEEP && m.frames == 1U);
+    CHECK(tick(5U, 0).air == AIR_KEEP && m.frames == 1U);
+    /* 两帧实测都在容差内，即使外推大于 4 mm 也要开泵。 */
+    first_station_error(3.6f, 0.0f);
+    CHECK(tick(35U, 1).air == AIR_PUMP && m.state == MS_PUMP);
+
+    /* 纵向越过外圈就重新给速。丢失再重获也须重新进入内圈。 */
+    align_at(0U);
+    first_station_error(2.9f, -2.9f);
+    CHECK(tick(0U, 1).drive == DRIVE_STOP);
+    first_station_error(3.8f, -3.8f);
+    CHECK(tick(40U, 1).drive == DRIVE_STOP && m.frames == 1U);
+    first_station_error(0.0f, -4.2f);
+    CHECK(tick(40U, 1).vy_mps < 0.0f && !m.frames);
+    first_station_error(0.0f, -2.7f);
+    CHECK(tick(40U, 1).air == AIR_KEEP && !m.frames);
+    CHECK(tick(40U, 1).air == AIR_KEEP && m.frames == 1U);
+    in.found = 0U;
+    CHECK(tick(40U, 1).drive == DRIVE_STOP && !m.frames);
+    in.found = 1U;
+    first_station_error(0.0f, -3.6f);
+    CHECK(tick(40U, 1).vy_mps < 0.0f && !m.frames);
+    first_station_error(0.0f, -2.8f);
+    CHECK(tick(40U, 1).air == AIR_KEEP && !m.frames);
+    CHECK(tick(40U, 1).air == AIR_KEEP && m.frames == 1U);
+    CHECK(tick(40U, 1).air == AIR_PUMP && m.state == MS_PUMP);
+}
+
 static void test_continuous_align(void)
 {
     mission_output_t out;
@@ -1674,32 +1815,37 @@ static void test_continuous_align(void)
     /* 固定小偏差下不起步才加力。检测到运动后不等下一相机帧就撤掉补偿。 */
     align_at(UINT32_MAX - 100U);
     m.station = 5U;
-    in.ey_mm = 10.0f;
+    in.ey_mm = 8.5f; /* 车体横向约 4.31 mm，触发视觉速度下限。 */
     NEAR(tick(0U, 1).vx_mps, 0.045f);
-    for (unsigned k = 0U; k < 3U; ++k) { NEAR(tick(40U, 1).vx_mps, 0.045f); }
-    NEAR(tick(40U, 1).vx_mps, 0.057f);
+    NEAR(tick(60U, 1).vx_mps, 0.045f);
+    NEAR(tick(40U, 1).vx_mps, 0.081f);
     for (unsigned k = 0U; k < 4U; ++k) { out = tick(40U, 1); }
-    NEAR(out.vx_mps, 0.10f);
+    NEAR(out.vx_mps, 0.12f);
     in.stopped = 0U;
     NEAR(tick(5U, 0).vx_mps, 0.045f);
-    in.ey_mm = -10.0f;
+    in.ey_mm = -8.5f;
     NEAR(tick(35U, 1).vx_mps, -0.045f);
 
     /* 短时慢帧仍可判稳。丢序号、车又动了或帧过期均须重新确认。 */
     align_at(0U);
-    in.seq = 254U;
+    in.seq = 253U;
     CHECK(tick(0U, 1).air == AIR_KEEP);
+    CHECK(tick(40U, 1).air == AIR_KEEP && m.frames == 1U);
     CHECK(tick(80U, 0).drive == DRIVE_STOP);
     CHECK(tick(20U, 1).air == AIR_PUMP && in.seq == 0U);
     align_at(0U);
     CHECK(tick(0U, 1).air == AIR_KEEP);
+    CHECK(tick(40U, 1).air == AIR_KEEP && m.frames == 1U);
     ++in.seq;
+    CHECK(tick(40U, 1).air == AIR_KEEP && !m.frames);
     CHECK(tick(40U, 1).air == AIR_KEEP && m.frames == 1U);
     in.stopped = 0U;
     CHECK(tick(20U, 0).air == AIR_KEEP && !m.frames);
     in.stopped = 1U;
-    CHECK(tick(20U, 1).air == AIR_KEEP);
-    CHECK(tick(150U, 1).air == AIR_KEEP && m.frames == 1U);
+    CHECK(tick(20U, 1).air == AIR_KEEP && !m.frames);
+    CHECK(tick(40U, 1).air == AIR_KEEP && m.frames == 1U);
+    CHECK(tick(150U, 1).air == AIR_KEEP && !m.frames);
+    CHECK(tick(40U, 1).air == AIR_KEEP && m.frames == 1U);
     CHECK(tick(40U, 1).air == AIR_PUMP);
 
     /* 已明显接近目标时允许跨过 5 秒继续修正，收尾窗口内改善也不无限续时。 */
@@ -1716,9 +1862,9 @@ static void test_continuous_align(void)
     CHECK(out.drive == DRIVE_STOP && out.air == AIR_OFF && m.state == MS_SKIP);
 }
 
-/* 20 ms 底盘响应、40 ms 相机帧，加入 EMA 和一帧传输延迟。
+/* 20 ms 底盘响应，加入 EMA 和一帧传输延迟。
  * 用仿真位置检查开泵残差，不能只检查控制器自己看到的滞后坐标。 */
-static void test_delayed_camera(void)
+static void test_delayed_camera(unsigned frame_ms, unsigned deadline_ms)
 {
     for (unsigned station = 1U; station <= 5U; ++station) {
         float a = (station == 5U ? 59.5f : ((station & 1U) ? -55.0f : 55.0f)) * 0.01745329252f;
@@ -1727,7 +1873,7 @@ static void test_delayed_camera(void)
         float vx = 0.0f, vy = 0.0f, cx = 0.0f, cy = 0.0f;
         align_at(0U);
         m.station = (uint8_t)station;
-        for (unsigned t = 0U; t <= 1200U; t += 5U) {
+        for (unsigned t = 0U; t <= deadline_ms; t += 5U) {
             if (t % 20U == 0U) {
                 vx += 0.5f * (cx - vx);
                 vy += 0.5f * (cy - vy);
@@ -1735,13 +1881,13 @@ static void test_delayed_camera(void)
             x -= vx * 5.0f;
             y -= vy * 5.0f;
             in.stopped = (uint8_t)(vx*vx + vy*vy < 0.02f * 0.02f);
-            if (t % 40U == 0U) {
+            if (t % frame_ms == 0U) {
                 in.ex_mm = roundf((fx*s + fy*c) * 10.0f) * 0.1f;
                 in.ey_mm = roundf((fx*c - fy*s) * 10.0f) * 0.1f;
                 fx += 0.45f * (x - fx);
                 fy += 0.45f * (y - fy);
             }
-            mission_output_t out = tick(t ? 5U : 0U, t % 40U == 0U);
+            mission_output_t out = tick(t ? 5U : 0U, t % frame_ms == 0U);
             if (out.air == AIR_PUMP) {
                 CHECK(in.stopped && fabsf(x) <= 4.0f && fabsf(y) <= 4.0f);
                 break;
@@ -1808,9 +1954,13 @@ static void test_empty_area(mission_mode_t mode)
         app_link_tick(40U);
         camera_xy(2U, 7U, 0, 0, 100U);
         app_mission_task();
-        CHECK(!sim.pump && s_mission.frames == 1U);
+        CHECK(!sim.pump && !s_mission.frames);
         app_link_tick(40U);
         camera_xy(3U, 7U, 0, 0, 100U);
+        app_mission_task();
+        CHECK(!sim.pump && s_mission.frames == 1U);
+        app_link_tick(40U);
+        camera_xy(4U, 7U, 0, 0, 100U);
         app_mission_task();
         CHECK(sim.pump && s_mission.state == MS_PUMP);
         return;
@@ -1926,8 +2076,10 @@ int main(void)
     test_vision();
     test_right_drop_start();
     test_right_drop_alignment();
+    test_competition_pick_window();
     test_continuous_align();
-    test_delayed_camera();
+    test_delayed_camera(40U, 1200U);
+    test_delayed_camera(80U, 2000U);
     test_fifth_camera_axes(MISSION_COMPETITION);
 #if MISSION_DROP_TEST_MODE == MISSION_DROP_STATION5 || MISSION_DROP_TEST_MODE == MISSION_DROP_UNLOAD
     test_fifth_camera_axes(MISSION_RIGHT_DROP_TEST);
